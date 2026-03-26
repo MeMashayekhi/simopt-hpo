@@ -1,0 +1,3 @@
+# Ignore everything under docs except manuscript.tex
+/docs/*
+!/docs/manuscript.tex
