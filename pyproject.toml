@@ -1,0 +1,16 @@
+[tool.poetry]
+name = "rbeesec"
+version = "0.1.0"
+description = "rbeesec repository"
+authors = ["Your Name mmashayekhi"]
+readme = "README.md"
+
+[tool.poetry.dependencies]
+python = "^3.11"
+
+[tool.poetry.dev-dependencies]
+# Add dev dependencies here, e.g. pytest = "^7.0"
+
+[build-system]
+requires = ["poetry-core>=1.0.0"]
+build-backend = "poetry.core.masonry.api"
