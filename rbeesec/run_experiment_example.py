@@ -40,7 +40,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         '--output-dir',
         type=Path,
-        default=Path('/home/mehdi/OneDrive/Documents/RBEESEC/'),
+        default=Path('/home/mehdi/OneDrive/Documents/RBEESEC/output'),
         help='Directory where CSV result files are written (default: current directory)',
     )
     parser.add_argument('--log-level', default='INFO', choices=['DEBUG', 'INFO', 'WARNING', 'ERROR'], help='Logging verbosity (default: INFO)')
