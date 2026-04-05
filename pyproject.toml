@@ -7,8 +7,10 @@ readme = "README.md"
 
 [tool.poetry.dependencies]
 python = "^3.11"
+scikit-learn = ">=1.4"
+pandas = "^3.0.2"
 
-[tool.poetry.dev-dependencies]
+[tool.poetry.group.dev.dependencies]
 # Add dev dependencies here, e.g. pytest = "^7.0"
 
 [build-system]

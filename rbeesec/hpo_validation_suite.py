@@ -1,15 +1,16 @@
 
 import json
 import math
-from collections import defaultdict, deque
+from collections import deque
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
-from sklearn.base import clone
 from sklearn.metrics import accuracy_score, balanced_accuracy_score
 from sklearn.model_selection import StratifiedKFold, StratifiedShuffleSplit
+
+from config import CategoricalParam, FloatParam, IntParam, SearchSpace
 
 
 def _to_builtin(x):
@@ -24,16 +25,15 @@ def config_to_key(config: Dict[str, Any]) -> str:
     return json.dumps({k: _to_builtin(v) for k, v in sorted(config.items())}, sort_keys=True)
 
 
-def sample_from_spec(spec: Dict[str, Any], rng: np.random.Generator, center=None, frac: float = 0.15):
-    t = spec['type']
-    if t == 'float':
-        low, high = float(spec['low']), float(spec['high'])
+def sample_from_spec(spec: 'FloatParam | IntParam | CategoricalParam', rng: np.random.Generator, center=None, frac: float = 0.15):
+    if isinstance(spec, FloatParam):
+        low, high = spec.low, spec.high
         if center is None:
-            if spec.get('log', False):
+            if spec.log:
                 return float(np.exp(rng.uniform(np.log(low), np.log(high))))
             return float(rng.uniform(low, high))
-        span = (np.log(high) - np.log(low)) if spec.get('log', False) else (high - low)
-        if spec.get('log', False):
+        span = (np.log(high) - np.log(low)) if spec.log else (high - low)
+        if spec.log:
             c = np.log(float(center))
             lo = max(np.log(low), c - frac * span)
             hi = min(np.log(high), c + frac * span)
@@ -41,51 +41,51 @@ def sample_from_spec(spec: Dict[str, Any], rng: np.random.Generator, center=None
         lo = max(low, float(center) - frac * span)
         hi = min(high, float(center) + frac * span)
         return float(rng.uniform(lo, hi))
-    if t == 'int':
-        low, high = int(spec['low']), int(spec['high'])
+    if isinstance(spec, IntParam):
+        low, high = spec.low, spec.high
         if center is None:
             return int(rng.integers(low, high + 1))
         span = high - low
         lo = max(low, int(round(center - frac * span)))
         hi = min(high, int(round(center + frac * span)))
         return int(rng.integers(lo, hi + 1))
-    if t == 'categorical':
-        choices = spec['choices']
+    if isinstance(spec, CategoricalParam):
+        choices = spec.choices
         if center is not None and center in choices and rng.random() < 0.5:
             return center
         return rng.choice(choices).item() if hasattr(rng.choice(choices), 'item') else rng.choice(choices)
-    raise ValueError(f'Unknown type: {t}')
+    raise ValueError(f'Unknown spec type: {type(spec)}')
 
 
-def sample_global(space: Dict[str, Dict[str, Any]], rng: np.random.Generator) -> Dict[str, Any]:
+def sample_global(space: SearchSpace, rng: np.random.Generator) -> Dict[str, Any]:
     return {k: sample_from_spec(v, rng) for k, v in space.items()}
 
 
-def sample_local(space: Dict[str, Dict[str, Any]], incumbent: Dict[str, Any], rng: np.random.Generator, frac: float = 0.15):
+def sample_local(space: SearchSpace, incumbent: Dict[str, Any], rng: np.random.Generator, frac: float = 0.15):
     return {k: sample_from_spec(space[k], rng, center=incumbent[k], frac=frac) for k in space}
 
 
-def build_choice_space(space: Dict[str, Dict[str, Any]], elite: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+def build_choice_space(space: SearchSpace, elite: List[Dict[str, Any]]) -> SearchSpace:
     if not elite:
         return space
-    out = {}
+    out: Dict[str, Any] = {}
     for k, spec in space.items():
-        t = spec['type']
         vals = [e[k] for e in elite]
-        if t in ('float', 'int'):
+        if isinstance(spec, (FloatParam, IntParam)):
             arr = np.asarray(vals, dtype=float)
-            lo = max(float(spec['low']), float(np.quantile(arr, 0.2)))
-            hi = min(float(spec['high']), float(np.quantile(arr, 0.8)))
+            lo = max(float(spec.low), float(np.quantile(arr, 0.2)))
+            hi = min(float(spec.high), float(np.quantile(arr, 0.8)))
             if lo >= hi:
-                lo, hi = float(spec['low']), float(spec['high'])
-            out[k] = dict(spec)
-            out[k]['low'] = int(np.floor(lo)) if t == 'int' else float(lo)
-            out[k]['high'] = int(np.ceil(hi)) if t == 'int' else float(hi)
+                lo, hi = float(spec.low), float(spec.high)
+            if isinstance(spec, IntParam):
+                out[k] = IntParam(low=int(np.floor(lo)), high=int(np.ceil(hi)))
+            else:
+                out[k] = FloatParam(low=float(lo), high=float(hi), log=spec.log)
         else:
             counts = pd.Series(vals).value_counts()
             keep = list(counts.index[: max(1, math.ceil(len(counts) / 2))])
-            out[k] = {'type': 'categorical', 'choices': keep}
-    return out
+            out[k] = CategoricalParam(choices=keep)
+    return SearchSpace(params=out)
 
 
 def crossval_score(
@@ -122,7 +122,7 @@ class SearchResult:
 
 def run_random_search(
     estimator_builder: Callable[[Dict[str, Any], int], Any],
-    space: Dict[str, Dict[str, Any]],
+    space: SearchSpace,
     X,
     y,
     n_iter: int = 40,
@@ -147,7 +147,7 @@ def run_random_search(
 
 def run_adaptive_rbeesec(
     estimator_builder: Callable[[Dict[str, Any], int], Any],
-    space: Dict[str, Dict[str, Any]],
+    space: SearchSpace,
     X,
     y,
     n_iter: int = 40,
@@ -235,7 +235,7 @@ def run_adaptive_rbeesec(
 
 def run_optuna_tpe(
     estimator_builder: Callable[[Dict[str, Any], int], Any],
-    space: Dict[str, Dict[str, Any]],
+    space: SearchSpace,
     X,
     y,
     n_iter: int = 40,
@@ -251,12 +251,12 @@ def run_optuna_tpe(
     def objective(trial):
         cfg = {}
         for k, spec in space.items():
-            if spec['type'] == 'float':
-                cfg[k] = trial.suggest_float(k, spec['low'], spec['high'], log=spec.get('log', False))
-            elif spec['type'] == 'int':
-                cfg[k] = trial.suggest_int(k, spec['low'], spec['high'])
-            elif spec['type'] == 'categorical':
-                cfg[k] = trial.suggest_categorical(k, spec['choices'])
+            if isinstance(spec, FloatParam):
+                cfg[k] = trial.suggest_float(k, spec.low, spec.high, log=spec.log)
+            elif isinstance(spec, IntParam):
+                cfg[k] = trial.suggest_int(k, spec.low, spec.high)
+            elif isinstance(spec, CategoricalParam):
+                cfg[k] = trial.suggest_categorical(k, spec.choices)
         mean_score, std_score, _ = crossval_score(estimator_builder, cfg, X, y, inner_splits, inner_repeats, seed + 3000 + trial.number, metric)
         rows.append({'iter': trial.number + 1, 'action': 'TPE', 'score_mean': mean_score, 'score_std': std_score, 'config': json.dumps(cfg)})
         return mean_score
@@ -270,7 +270,7 @@ def nested_cv_benchmark(
     X,
     y,
     estimator_builder: Callable[[Dict[str, Any], int], Any],
-    space: Dict[str, Dict[str, Any]],
+    space: SearchSpace,
     methods: List[str],
     outer_splits: int = 5,
     inner_splits: int = 3,
@@ -320,7 +320,7 @@ def repeated_holdout_benchmark(
     X,
     y,
     estimator_builder: Callable[[Dict[str, Any], int], Any],
-    space: Dict[str, Dict[str, Any]],
+    space: SearchSpace,
     methods: List[str],
     n_repeats: int = 5,
     test_size: float = 0.2,
@@ -414,17 +414,5 @@ def mlp_builder(config: Dict[str, Any], seed: int):
     ])
 
 
-SVC_SPACE = {
-    'C': {'type': 'float', 'low': 1e-3, 'high': 1e2, 'log': True},
-    'gamma': {'type': 'float', 'low': 1e-4, 'high': 1e0, 'log': True},
-    'kernel': {'type': 'categorical', 'choices': ['rbf', 'poly', 'sigmoid']},
-}
-
-MLP_SPACE = {
-    'n_layers': {'type': 'int', 'low': 1, 'high': 3},
-    'hidden_units': {'type': 'int', 'low': 32, 'high': 128},
-    'learning_rate_init': {'type': 'float', 'low': 1e-4, 'high': 1e-1, 'log': True},
-    'batch_size': {'type': 'int', 'low': 16, 'high': 128},
-    'alpha': {'type': 'float', 'low': 1e-6, 'high': 1e-2, 'log': True},
-    'activation': {'type': 'categorical', 'choices': ['relu', 'tanh']},
-}
+# SVC_SPACE and MLP_SPACE are defined in config.py — import from there.
+from config import MLP_SPACE as MLP_SPACE, SVC_SPACE as SVC_SPACE  # noqa: E402, F401 (re-export)
