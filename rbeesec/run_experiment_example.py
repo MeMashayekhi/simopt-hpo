@@ -5,8 +5,8 @@ import sys
 from pathlib import Path
 
 from sklearn.datasets import load_breast_cancer, load_wine
-from config import MLP_SPACE, SVC_SPACE
-from hpo_validation_suite import (
+from .config import MLP_SPACE, SVC_SPACE
+from .hpo_validation_suite import (
     nested_cv_benchmark,
     repeated_holdout_benchmark,
     summarize_results,

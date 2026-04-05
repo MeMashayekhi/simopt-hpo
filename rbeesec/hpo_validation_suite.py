@@ -10,7 +10,7 @@ import pandas as pd
 from sklearn.metrics import accuracy_score, balanced_accuracy_score
 from sklearn.model_selection import StratifiedKFold, StratifiedShuffleSplit
 
-from config import CategoricalParam, FloatParam, IntParam, SearchSpace
+from .config import CategoricalParam, FloatParam, IntParam, SearchSpace
 
 
 def _to_builtin(x):
@@ -415,4 +415,4 @@ def mlp_builder(config: Dict[str, Any], seed: int):
 
 
 # SVC_SPACE and MLP_SPACE are defined in config.py — import from there.
-from config import MLP_SPACE as MLP_SPACE, SVC_SPACE as SVC_SPACE  # noqa: E402, F401 (re-export)
+from .config import MLP_SPACE as MLP_SPACE, SVC_SPACE as SVC_SPACE  # noqa: E402, F401 (re-export)
