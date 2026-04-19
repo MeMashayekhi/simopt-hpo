@@ -16,6 +16,54 @@ Main functions:
 - `run_random_search(...)`
 - `run_optuna_tpe(...)`
 
+How to run the example:
+- Install dependencies from the repository root:
+
+```bash
+poetry install
+```
+
+- Run the default example benchmark:
+
+```bash
+poetry run python -m rbeesec.run_experiment_example
+```
+
+- Run the more thorough comparison with all three methods:
+
+```bash
+poetry run python -m rbeesec.run_experiment_example --preset comprehensive
+```
+
+- Write outputs to a custom directory if you do not want to use the default output path:
+
+```bash
+poetry run python -m rbeesec.run_experiment_example \
+	--output-dir /path/to/output
+```
+
+- Generate plots in the same run:
+
+```bash
+poetry run python -m rbeesec.run_experiment_example \
+	--preset comprehensive \
+	--plot-results
+```
+
+- Or generate plots later from the saved CSV files:
+
+```bash
+poetry run python -m rbeesec.plot_results --results-dir /path/to/output
+```
+
+What gets written to the output directory:
+- `*_results.csv`: per-fold or per-repeat benchmark results.
+- `*_history.csv`: per-iteration search traces for each method.
+- `*_summary.csv`: aggregated mean and standard deviation summaries.
+- `experiment.log`: run log with methods and benchmark settings.
+- `experiment_manifest.json`: machine-readable run configuration.
+- `plots/`: generated figures when plotting is enabled.
+
 Experiment presets and logging:
 - The example runner supports `--preset standard` and `--preset comprehensive`.
 - `standard` keeps the smaller demo budget.
