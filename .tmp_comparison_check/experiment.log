@@ -1,0 +1,17 @@
+2026-04-19 17:22:57  INFO      __main__  Experiment preset: comprehensive
+2026-04-19 17:22:57  INFO      __main__  Experiment methods: ['adaptive_rbeesec', 'random_search', 'optuna_tpe']
+2026-04-19 17:22:57  INFO      __main__  Experiment manifest written to /home/mehdi/Documents/repos/rbeesec/.tmp_comparison_check/experiment_manifest.json
+2026-04-19 17:22:57  INFO      __main__  Run log written to /home/mehdi/Documents/repos/rbeesec/.tmp_comparison_check/experiment.log
+2026-04-19 17:22:57  INFO      __main__  Loading breast_cancer dataset
+2026-04-19 17:22:57  INFO      __main__  Starting nested-CV benchmark: SVC | methods=['adaptive_rbeesec', 'random_search', 'optuna_tpe'] | outer_splits=2 | n_iter=1 | seed=42
+2026-04-19 17:22:57  INFO      __main__  Nested-CV benchmark complete. Rows in results: 6
+2026-04-19 17:22:57  INFO      __main__  SVC results written to /home/mehdi/Documents/repos/rbeesec/.tmp_comparison_check/svc_nested_results.csv
+2026-04-19 17:22:57  INFO      __main__  SVC history written to /home/mehdi/Documents/repos/rbeesec/.tmp_comparison_check/svc_nested_history.csv
+2026-04-19 17:22:57  INFO      __main__  SVC summary written to /home/mehdi/Documents/repos/rbeesec/.tmp_comparison_check/svc_nested_summary.csv
+2026-04-19 17:22:57  INFO      __main__  Loading wine dataset
+2026-04-19 17:22:57  INFO      __main__  Starting repeated-holdout benchmark: MLP | methods=['adaptive_rbeesec', 'random_search', 'optuna_tpe'] | n_repeats=1 | n_iter=1 | seed=123
+2026-04-19 17:22:57  INFO      __main__  Repeated-holdout benchmark complete. Rows in results: 3
+2026-04-19 17:22:57  INFO      __main__  MLP results written to /home/mehdi/Documents/repos/rbeesec/.tmp_comparison_check/mlp_holdout_results.csv
+2026-04-19 17:22:57  INFO      __main__  MLP history written to /home/mehdi/Documents/repos/rbeesec/.tmp_comparison_check/mlp_holdout_history.csv
+2026-04-19 17:22:57  INFO      __main__  MLP summary written to /home/mehdi/Documents/repos/rbeesec/.tmp_comparison_check/mlp_holdout_summary.csv
+2026-04-19 17:22:57  INFO      __main__  All experiments done. Output directory: /home/mehdi/Documents/repos/rbeesec/.tmp_comparison_check

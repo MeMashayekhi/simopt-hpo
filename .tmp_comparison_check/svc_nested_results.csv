@@ -1,0 +1,7 @@
+dataset,fold,method,inner_best_score,test_accuracy,test_balanced_accuracy,best_config
+breast_cancer_svc,1,adaptive_rbeesec,0.6981132075471699,0.8491228070175438,0.7971698113207547,"{""C"": 1.8259812492231133, ""gamma"": 0.00014965846778045044, ""kernel"": ""rbf""}"
+breast_cancer_svc,1,random_search,0.6839622641509433,0.8491228070175438,0.7971698113207547,"{""C"": 1.8259812492231133, ""gamma"": 0.00014965846778045044, ""kernel"": ""rbf""}"
+breast_cancer_svc,1,optuna_tpe,0.5,0.6280701754385964,0.5,"{""C"": 0.003760735865827588, ""gamma"": 0.02730650747823402, ""kernel"": ""sigmoid""}"
+breast_cancer_svc,2,adaptive_rbeesec,0.5,0.6267605633802817,0.5,"{""C"": 0.0041004124960875256, ""gamma"": 0.0010775868900051704, ""kernel"": ""poly""}"
+breast_cancer_svc,2,random_search,0.5,0.6267605633802817,0.5,"{""C"": 0.0041004124960875256, ""gamma"": 0.0010775868900051704, ""kernel"": ""poly""}"
+breast_cancer_svc,2,optuna_tpe,0.933061267754929,0.9577464788732394,0.9453042187831249,"{""C"": 14.935189704872952, ""gamma"": 0.00026253331201428134, ""kernel"": ""rbf""}"

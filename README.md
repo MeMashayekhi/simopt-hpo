@@ -16,6 +16,27 @@ Main functions:
 - `run_random_search(...)`
 - `run_optuna_tpe(...)`
 
+Experiment presets and logging:
+- The example runner supports `--preset standard` and `--preset comprehensive`.
+- `standard` keeps the smaller demo budget.
+- `comprehensive` expands the search budget and uses all three methods: `adaptive_rbeesec`, `random_search`, and `optuna_tpe`.
+- Each run now writes `experiment.log` and `experiment_manifest.json` into the output directory so the exact methods and parameters are stored with the CSV outputs.
+
+Example comprehensive run:
+
+```bash
+python -m rbeesec.run_experiment_example --preset comprehensive
+```
+
+You can still override any individual parameter on top of the preset, for example:
+
+```bash
+python -m rbeesec.run_experiment_example \
+	--preset comprehensive \
+	--svc-n-iter 150 \
+	--mlp-n-iter 100
+```
+
 Plotting experiment results:
 - Run the example benchmark first so the CSV files are written.
 - If you used the example script's default output directory, you can generate plots directly with:

@@ -1,0 +1,28 @@
+{
+  "preset": "comprehensive",
+  "methods": [
+    "adaptive_rbeesec",
+    "random_search",
+    "optuna_tpe"
+  ],
+  "output_dir": "/home/mehdi/Documents/repos/rbeesec/.tmp_comparison_check",
+  "log_file": "/home/mehdi/Documents/repos/rbeesec/.tmp_comparison_check/experiment.log",
+  "log_level": "INFO",
+  "svc": {
+    "outer_splits": 2,
+    "inner_splits": 2,
+    "n_iter": 1,
+    "inner_repeats": 1,
+    "seed": 42,
+    "metric": "balanced_accuracy"
+  },
+  "mlp": {
+    "n_repeats": 1,
+    "test_size": 0.2,
+    "inner_splits": 2,
+    "n_iter": 1,
+    "inner_repeats": 1,
+    "seed": 123,
+    "metric": "balanced_accuracy"
+  }
+}

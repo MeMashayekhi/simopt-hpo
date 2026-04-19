@@ -1,0 +1,4 @@
+dataset,method,inner_best_score_mean,inner_best_score_std,test_accuracy_mean,test_accuracy_std,test_balanced_accuracy_mean,test_balanced_accuracy_std
+wine_mlp,adaptive_rbeesec,0.947865353037767,,0.9722222222222222,,0.9722222222222222,
+wine_mlp,optuna_tpe,0.8060062230789367,,0.9722222222222222,,0.9761904761904763,
+wine_mlp,random_search,0.900375939849624,,0.9722222222222222,,0.9722222222222222,

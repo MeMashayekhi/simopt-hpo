@@ -1,0 +1,4 @@
+iter,action,score_mean,score_std,best_so_far,pG,pL,pR,pC,config,dataset,repeat,method
+1,G,0.947865353037767,0.028325123152709353,0.947865353037767,0.7809226247633617,0.0730257917455461,0.0730257917455461,0.0730257917455461,"{""n_layers"": 3, ""hidden_units"": 108, ""learning_rate_init"": 0.02278127741238073, ""batch_size"": 87, ""alpha"": 0.000982288572380683, ""activation"": ""tanh""}",wine_mlp,1,adaptive_rbeesec
+1,G,0.900375939849624,0.046992481203007475,0.900375939849624,,,,,"{""n_layers"": 3, ""hidden_units"": 108, ""learning_rate_init"": 0.02278127741238073, ""batch_size"": 87, ""alpha"": 0.000982288572380683, ""activation"": ""tanh""}",wine_mlp,1,random_search
+1,TPE,0.8060062230789367,0.08486679279407916,0.8060062230789367,,,,,"{""n_layers"": 1, ""hidden_units"": 104, ""learning_rate_init"": 0.005211234421993317, ""batch_size"": 67, ""alpha"": 3.457989037776373e-05, ""activation"": ""tanh""}",wine_mlp,1,optuna_tpe

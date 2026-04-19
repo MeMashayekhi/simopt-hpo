@@ -1,5 +1,6 @@
 
 import argparse
+import json
 import logging
 import sys
 from pathlib import Path
@@ -16,26 +17,82 @@ from .hpo_validation_suite import (
 
 log = logging.getLogger(__name__)
 
+ALL_METHODS = ['adaptive_rbeesec', 'random_search', 'optuna_tpe']
+PROFILE_DEFAULTS = {
+    'standard': {
+        'methods': ['adaptive_rbeesec', 'random_search'],
+        'svc_outer_splits': 5,
+        'svc_inner_splits': 3,
+        'svc_n_iter': 30,
+        'svc_inner_repeats': 1,
+        'svc_seed': 42,
+        'svc_metric': 'accuracy',
+        'mlp_n_repeats': 5,
+        'mlp_test_size': 0.2,
+        'mlp_inner_splits': 3,
+        'mlp_n_iter': 20,
+        'mlp_inner_repeats': 1,
+        'mlp_seed': 123,
+        'mlp_metric': 'accuracy',
+    },
+    'comprehensive': {
+        'methods': ['adaptive_rbeesec', 'random_search', 'optuna_tpe'],
+        'svc_outer_splits': 10,
+        'svc_inner_splits': 5,
+        'svc_n_iter': 100,
+        'svc_inner_repeats': 2,
+        'svc_seed': 42,
+        'svc_metric': 'balanced_accuracy',
+        'mlp_n_repeats': 10,
+        'mlp_test_size': 0.2,
+        'mlp_inner_splits': 5,
+        'mlp_n_iter': 75,
+        'mlp_inner_repeats': 2,
+        'mlp_seed': 123,
+        'mlp_metric': 'balanced_accuracy',
+    },
+}
 
-def _setup_logging(level: str) -> None:
+
+def _setup_logging(level: str, log_file: Path | None = None) -> None:
+    handlers: list[logging.Handler] = [logging.StreamHandler(sys.stdout)]
+    if log_file is not None:
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        handlers.append(logging.FileHandler(log_file, encoding='utf-8'))
     logging.basicConfig(
-        stream=sys.stdout,
         level=getattr(logging, level.upper(), logging.INFO),
+        handlers=handlers,
         format='%(asctime)s  %(levelname)-8s  %(name)s  %(message)s',
         datefmt='%Y-%m-%d %H:%M:%S',
+        force=True,
     )
 
 
-def _parse_args() -> argparse.Namespace:
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    preset_parser = argparse.ArgumentParser(add_help=False)
+    preset_parser.add_argument(
+        '--preset',
+        default='standard',
+        choices=sorted(PROFILE_DEFAULTS),
+    )
+    preset_args, _ = preset_parser.parse_known_args(argv)
+    defaults = PROFILE_DEFAULTS[preset_args.preset]
+
     parser = argparse.ArgumentParser(
         description='Run HPO comparison experiments (rbeesec vs baselines).',
     )
     parser.add_argument(
+        '--preset',
+        default=preset_args.preset,
+        choices=sorted(PROFILE_DEFAULTS),
+        help='Experiment preset controlling default methods and evaluation budget.',
+    )
+    parser.add_argument(
         '--methods',
         nargs='+',
-        default=['adaptive_rbeesec', 'random_search'],
-        choices=['adaptive_rbeesec', 'random_search', 'optuna_tpe'],
-        help='HPO methods to compare (default: adaptive_rbeesec random_search)',
+        default=defaults['methods'],
+        choices=ALL_METHODS,
+        help=f"HPO methods to compare (default for preset '{preset_args.preset}': {' '.join(defaults['methods'])})",
     )
     parser.add_argument(
         '--output-dir',
@@ -43,28 +100,74 @@ def _parse_args() -> argparse.Namespace:
         default=Path('/home/mehdi/OneDrive/Documents/RBEESEC/output'),
         help='Directory where CSV result files are written (default: current directory)',
     )
+    parser.add_argument(
+        '--log-file',
+        type=Path,
+        default=None,
+        help='Optional path for a persistent run log (default: <output-dir>/experiment.log).',
+    )
     parser.add_argument('--log-level', default='INFO', choices=['DEBUG', 'INFO', 'WARNING', 'ERROR'], help='Logging verbosity (default: INFO)')
 
     # SVC / nested-CV arguments
     svc = parser.add_argument_group('SVC nested-CV experiment')
-    svc.add_argument('--svc-outer-splits', type=int, default=5, help='Outer CV folds (default: 5)')
-    svc.add_argument('--svc-inner-splits', type=int, default=3, help='Inner CV folds (default: 3)')
-    svc.add_argument('--svc-n-iter', type=int, default=30, help='HPO iterations for SVC (default: 30)')
-    svc.add_argument('--svc-inner-repeats', type=int, default=1, help='Inner CV repeats (default: 1)')
-    svc.add_argument('--svc-seed', type=int, default=42, help='Random seed for SVC experiment (default: 42)')
-    svc.add_argument('--svc-metric', default='accuracy', choices=['accuracy', 'balanced_accuracy'], help='Scoring metric for SVC (default: accuracy)')
+    svc.add_argument('--svc-outer-splits', type=int, default=defaults['svc_outer_splits'], help=f"Outer CV folds (default for preset '{preset_args.preset}': {defaults['svc_outer_splits']})")
+    svc.add_argument('--svc-inner-splits', type=int, default=defaults['svc_inner_splits'], help=f"Inner CV folds (default for preset '{preset_args.preset}': {defaults['svc_inner_splits']})")
+    svc.add_argument('--svc-n-iter', type=int, default=defaults['svc_n_iter'], help=f"HPO iterations for SVC (default for preset '{preset_args.preset}': {defaults['svc_n_iter']})")
+    svc.add_argument('--svc-inner-repeats', type=int, default=defaults['svc_inner_repeats'], help=f"Inner CV repeats (default for preset '{preset_args.preset}': {defaults['svc_inner_repeats']})")
+    svc.add_argument('--svc-seed', type=int, default=defaults['svc_seed'], help=f"Random seed for SVC experiment (default: {defaults['svc_seed']})")
+    svc.add_argument('--svc-metric', default=defaults['svc_metric'], choices=['accuracy', 'balanced_accuracy'], help=f"Scoring metric for SVC (default for preset '{preset_args.preset}': {defaults['svc_metric']})")
 
     # MLP / repeated-holdout arguments
     mlp = parser.add_argument_group('MLP repeated-holdout experiment')
-    mlp.add_argument('--mlp-n-repeats', type=int, default=5, help='Number of holdout repeats (default: 5)')
-    mlp.add_argument('--mlp-test-size', type=float, default=0.2, help='Holdout test fraction (default: 0.2)')
-    mlp.add_argument('--mlp-inner-splits', type=int, default=3, help='Inner CV folds (default: 3)')
-    mlp.add_argument('--mlp-n-iter', type=int, default=20, help='HPO iterations for MLP (default: 20)')
-    mlp.add_argument('--mlp-inner-repeats', type=int, default=1, help='Inner CV repeats (default: 1)')
-    mlp.add_argument('--mlp-seed', type=int, default=123, help='Random seed for MLP experiment (default: 123)')
-    mlp.add_argument('--mlp-metric', default='accuracy', choices=['accuracy', 'balanced_accuracy'], help='Scoring metric for MLP (default: accuracy)')
+    mlp.add_argument('--mlp-n-repeats', type=int, default=defaults['mlp_n_repeats'], help=f"Number of holdout repeats (default for preset '{preset_args.preset}': {defaults['mlp_n_repeats']})")
+    mlp.add_argument('--mlp-test-size', type=float, default=defaults['mlp_test_size'], help=f"Holdout test fraction (default: {defaults['mlp_test_size']})")
+    mlp.add_argument('--mlp-inner-splits', type=int, default=defaults['mlp_inner_splits'], help=f"Inner CV folds (default for preset '{preset_args.preset}': {defaults['mlp_inner_splits']})")
+    mlp.add_argument('--mlp-n-iter', type=int, default=defaults['mlp_n_iter'], help=f"HPO iterations for MLP (default for preset '{preset_args.preset}': {defaults['mlp_n_iter']})")
+    mlp.add_argument('--mlp-inner-repeats', type=int, default=defaults['mlp_inner_repeats'], help=f"Inner CV repeats (default for preset '{preset_args.preset}': {defaults['mlp_inner_repeats']})")
+    mlp.add_argument('--mlp-seed', type=int, default=defaults['mlp_seed'], help=f"Random seed for MLP experiment (default: {defaults['mlp_seed']})")
+    mlp.add_argument('--mlp-metric', default=defaults['mlp_metric'], choices=['accuracy', 'balanced_accuracy'], help=f"Scoring metric for MLP (default for preset '{preset_args.preset}': {defaults['mlp_metric']})")
 
-    return parser.parse_args()
+    return parser.parse_args(argv)
+
+
+def _ensure_optional_dependencies(methods: list[str]) -> None:
+    if 'optuna_tpe' in methods:
+        try:
+            import optuna  # noqa: F401
+        except ModuleNotFoundError as exc:
+            raise ModuleNotFoundError(
+                'optuna_tpe was requested but Optuna is not installed. Run `poetry install` to install the locked dependencies.'
+            ) from exc
+
+
+def _write_manifest(output_dir: Path, args: argparse.Namespace, log_file: Path) -> Path:
+    manifest = {
+        'preset': args.preset,
+        'methods': args.methods,
+        'output_dir': str(output_dir.resolve()),
+        'log_file': str(log_file.resolve()),
+        'log_level': args.log_level,
+        'svc': {
+            'outer_splits': args.svc_outer_splits,
+            'inner_splits': args.svc_inner_splits,
+            'n_iter': args.svc_n_iter,
+            'inner_repeats': args.svc_inner_repeats,
+            'seed': args.svc_seed,
+            'metric': args.svc_metric,
+        },
+        'mlp': {
+            'n_repeats': args.mlp_n_repeats,
+            'test_size': args.mlp_test_size,
+            'inner_splits': args.mlp_inner_splits,
+            'n_iter': args.mlp_n_iter,
+            'inner_repeats': args.mlp_inner_repeats,
+            'seed': args.mlp_seed,
+            'metric': args.mlp_metric,
+        },
+    }
+    manifest_path = output_dir / 'experiment_manifest.json'
+    manifest_path.write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+    return manifest_path
 
 
 def main(
@@ -152,7 +255,15 @@ def main(
 
 if __name__ == '__main__':
     args = _parse_args()
-    _setup_logging(args.log_level)
+    _ensure_optional_dependencies(args.methods)
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    log_file = args.log_file or (args.output_dir / 'experiment.log')
+    _setup_logging(args.log_level, log_file=log_file)
+    manifest_path = _write_manifest(args.output_dir, args, log_file)
+    log.info(f"Experiment preset: {args.preset}")
+    log.info(f"Experiment methods: {args.methods}")
+    log.info(f"Experiment manifest written to {manifest_path}")
+    log.info(f"Run log written to {log_file}")
     main(
         methods=args.methods,
         output_dir=args.output_dir,
