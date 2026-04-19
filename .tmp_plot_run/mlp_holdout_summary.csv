@@ -1,3 +1,0 @@
-dataset,method,inner_best_score_mean,inner_best_score_std,test_accuracy_mean,test_accuracy_std,test_balanced_accuracy_mean,test_balanced_accuracy_std
-wine_mlp,adaptive_rbeesec,0.9366197183098592,,0.9722222222222222,,0.9722222222222222,
-wine_mlp,random_search,0.9154929577464788,,0.9722222222222222,,0.9722222222222222,

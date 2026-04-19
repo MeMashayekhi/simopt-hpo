@@ -1,3 +1,0 @@
-dataset,repeat,method,inner_best_score,test_accuracy,test_balanced_accuracy,best_config
-wine_mlp,1,adaptive_rbeesec,0.9366197183098592,0.9722222222222222,0.9722222222222222,"{""n_layers"": 3, ""hidden_units"": 108, ""learning_rate_init"": 0.02278127741238073, ""batch_size"": 87, ""alpha"": 0.000982288572380683, ""activation"": ""tanh""}"
-wine_mlp,1,random_search,0.9154929577464788,0.9722222222222222,0.9722222222222222,"{""n_layers"": 3, ""hidden_units"": 108, ""learning_rate_init"": 0.02278127741238073, ""batch_size"": 87, ""alpha"": 0.000982288572380683, ""activation"": ""tanh""}"

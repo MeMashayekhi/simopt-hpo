@@ -37,9 +37,11 @@ poetry run python -m rbeesec.run_experiment_example --preset comprehensive
 
 - Write outputs to a custom directory if you do not want to use the default output path:
 
+Use a real writable directory here, not the literal placeholder text. From the repo root, `./output` is a safe example:
+
 ```bash
 poetry run python -m rbeesec.run_experiment_example \
-	--output-dir /path/to/output
+	--output-dir ./output
 ```
 
 - Generate plots in the same run:
@@ -53,7 +55,7 @@ poetry run python -m rbeesec.run_experiment_example \
 - Or generate plots later from the saved CSV files:
 
 ```bash
-poetry run python -m rbeesec.plot_results --results-dir /path/to/output
+poetry run python -m rbeesec.plot_results --results-dir ./output
 ```
 
 What gets written to the output directory:
@@ -94,7 +96,7 @@ python -m rbeesec.run_experiment_example \
 
 Useful plotting flags on the runner:
 - `--plot-results`
-- `--plot-output-dir /path/to/plots`
+- `--plot-output-dir ./plots`
 - `--plot-metric auto`, `test_accuracy`, or `test_balanced_accuracy`
 - `--plot-history-metric best_so_far` or `score_mean`
 - `--plot-format png`

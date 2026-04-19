@@ -1,3 +1,0 @@
-iter,action,score_mean,score_std,best_so_far,pG,pL,pR,pC,config,dataset,repeat,method
-1,G,0.9366197183098592,0.03521126760563381,0.9366197183098592,0.7760748290796113,0.07464172364012961,0.07464172364012961,0.07464172364012961,"{""n_layers"": 3, ""hidden_units"": 108, ""learning_rate_init"": 0.02278127741238073, ""batch_size"": 87, ""alpha"": 0.000982288572380683, ""activation"": ""tanh""}",wine_mlp,1,adaptive_rbeesec
-1,G,0.9154929577464788,0.04225352112676056,0.9154929577464788,,,,,"{""n_layers"": 3, ""hidden_units"": 108, ""learning_rate_init"": 0.02278127741238073, ""batch_size"": 87, ""alpha"": 0.000982288572380683, ""activation"": ""tanh""}",wine_mlp,1,random_search

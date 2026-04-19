@@ -1,5 +1,0 @@
-dataset,fold,method,inner_best_score,test_accuracy,test_balanced_accuracy,best_config
-breast_cancer_svc,1,adaptive_rbeesec,0.7746478873239436,0.8491228070175438,0.7971698113207547,"{""C"": 1.8259812492231133, ""gamma"": 0.00014965846778045044, ""kernel"": ""rbf""}"
-breast_cancer_svc,1,random_search,0.7640845070422535,0.8491228070175438,0.7971698113207547,"{""C"": 1.8259812492231133, ""gamma"": 0.00014965846778045044, ""kernel"": ""rbf""}"
-breast_cancer_svc,2,adaptive_rbeesec,0.6280655963754556,0.6267605633802817,0.5,"{""C"": 0.0041004124960875256, ""gamma"": 0.0010775868900051704, ""kernel"": ""poly""}"
-breast_cancer_svc,2,random_search,0.6280655963754556,0.6267605633802817,0.5,"{""C"": 0.0041004124960875256, ""gamma"": 0.0010775868900051704, ""kernel"": ""poly""}"
