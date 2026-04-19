@@ -18,7 +18,13 @@ Main functions:
 
 Plotting experiment results:
 - Run the example benchmark first so the CSV files are written.
-- Then generate comparison figures with:
+- If you used the example script's default output directory, you can generate plots directly with:
+
+```bash
+python -m rbeesec.plot_results
+```
+
+- Or point explicitly to a results directory with:
 
 ```bash
 python -m rbeesec.plot_results \

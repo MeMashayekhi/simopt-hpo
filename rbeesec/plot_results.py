@@ -6,6 +6,9 @@ import numpy as np
 import pandas as pd
 
 
+DEFAULT_EXAMPLE_RESULTS_DIR = Path('/home/mehdi/OneDrive/Documents/RBEESEC/output')
+
+
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description='Plot benchmark results across datasets and HPO methods.',
@@ -13,8 +16,8 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         '--results-dir',
         type=Path,
-        required=True,
-        help='Directory containing *_results.csv and *_history.csv files.',
+        default=None,
+        help='Directory containing *_results.csv and *_history.csv files. If omitted, the tool tries to auto-detect one.',
     )
     parser.add_argument(
         '--output-dir',
@@ -38,6 +41,30 @@ def _parse_args() -> argparse.Namespace:
         help='Image format/extension used when saving figures (default: png).',
     )
     return parser.parse_args()
+
+
+def _looks_like_results_dir(path: Path) -> bool:
+    return path.exists() and any(path.glob('*_results.csv')) and any(path.glob('*_history.csv'))
+
+
+def _resolve_results_dir(requested: Path | None) -> Path:
+    if requested is not None:
+        return requested
+
+    repo_root = Path(__file__).resolve().parents[1]
+    candidates = [
+        Path.cwd(),
+        Path.cwd() / 'output',
+        repo_root / 'output',
+        DEFAULT_EXAMPLE_RESULTS_DIR,
+    ]
+    for candidate in candidates:
+        if _looks_like_results_dir(candidate):
+            return candidate
+
+    raise FileNotFoundError(
+        'Could not auto-detect a results directory. Pass --results-dir explicitly with a folder containing *_results.csv and *_history.csv files.'
+    )
 
 
 def _load_csv_group(results_dir: Path, pattern: str) -> pd.DataFrame:
@@ -184,7 +211,7 @@ def plot_convergence_by_dataset(history: pd.DataFrame, metric: str, output_path:
 
 def main() -> None:
     args = _parse_args()
-    results_dir = args.results_dir
+    results_dir = _resolve_results_dir(args.results_dir)
     output_dir = args.output_dir or (results_dir / 'plots')
     output_dir.mkdir(parents=True, exist_ok=True)
 
