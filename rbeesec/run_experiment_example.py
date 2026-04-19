@@ -14,6 +14,7 @@ from .hpo_validation_suite import (
     svc_builder,
     mlp_builder,
 )
+from .plot_results import generate_plots
 
 log = logging.getLogger(__name__)
 
@@ -106,6 +107,34 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help='Optional path for a persistent run log (default: <output-dir>/experiment.log).',
     )
+    parser.add_argument(
+        '--plot-results',
+        action='store_true',
+        help='Generate comparison plots automatically after writing the CSV results.',
+    )
+    parser.add_argument(
+        '--plot-output-dir',
+        type=Path,
+        default=None,
+        help='Directory where plots are written when --plot-results is enabled (default: <output-dir>/plots).',
+    )
+    parser.add_argument(
+        '--plot-metric',
+        default='auto',
+        choices=['auto', 'test_accuracy', 'test_balanced_accuracy'],
+        help='Metric used for summary plots when --plot-results is enabled.',
+    )
+    parser.add_argument(
+        '--plot-history-metric',
+        default='best_so_far',
+        choices=['best_so_far', 'score_mean'],
+        help='History metric used for convergence plots when --plot-results is enabled.',
+    )
+    parser.add_argument(
+        '--plot-format',
+        default='png',
+        help='Image format/extension used for plots when --plot-results is enabled.',
+    )
     parser.add_argument('--log-level', default='INFO', choices=['DEBUG', 'INFO', 'WARNING', 'ERROR'], help='Logging verbosity (default: INFO)')
 
     # SVC / nested-CV arguments
@@ -147,6 +176,13 @@ def _write_manifest(output_dir: Path, args: argparse.Namespace, log_file: Path) 
         'output_dir': str(output_dir.resolve()),
         'log_file': str(log_file.resolve()),
         'log_level': args.log_level,
+        'plotting': {
+            'enabled': args.plot_results,
+            'output_dir': str((args.plot_output_dir or (output_dir / 'plots')).resolve()),
+            'metric': args.plot_metric,
+            'history_metric': args.plot_history_metric,
+            'format': args.plot_format,
+        },
         'svc': {
             'outer_splits': args.svc_outer_splits,
             'inner_splits': args.svc_inner_splits,
@@ -186,6 +222,11 @@ def main(
     mlp_inner_repeats: int,
     mlp_seed: int,
     mlp_metric: str,
+    plot_results: bool = False,
+    plot_output_dir: Path | None = None,
+    plot_metric: str = 'auto',
+    plot_history_metric: str = 'best_so_far',
+    plot_format: str = 'png',
 ) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -250,6 +291,22 @@ def main(
     log.info(f"MLP history written to {mlp_history_path}")
     log.info(f"MLP summary written to {mlp_summary_path}")
 
+    if plot_results:
+        resolved_plot_metric = plot_metric
+        if plot_metric == 'auto':
+            metrics = {svc_metric, mlp_metric}
+            resolved_plot_metric = 'test_balanced_accuracy' if metrics == {'balanced_accuracy'} else 'test_accuracy'
+        plots_dir = generate_plots(
+            results_dir=output_dir,
+            output_dir=plot_output_dir,
+            metric=resolved_plot_metric,
+            history_metric=plot_history_metric,
+            image_format=plot_format,
+        )
+        log.info(
+            f"Plots written to {plots_dir.resolve()} | metric={resolved_plot_metric} | history_metric={plot_history_metric} | format={plot_format}"
+        )
+
     log.info(f"All experiments done. Output directory: {output_dir.resolve()}")
 
 
@@ -280,4 +337,9 @@ if __name__ == '__main__':
         mlp_inner_repeats=args.mlp_inner_repeats,
         mlp_seed=args.mlp_seed,
         mlp_metric=args.mlp_metric,
+        plot_results=args.plot_results,
+        plot_output_dir=args.plot_output_dir,
+        plot_metric=args.plot_metric,
+        plot_history_metric=args.plot_history_metric,
+        plot_format=args.plot_format,
     )

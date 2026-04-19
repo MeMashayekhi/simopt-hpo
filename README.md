@@ -28,14 +28,28 @@ Example comprehensive run:
 python -m rbeesec.run_experiment_example --preset comprehensive
 ```
 
+To generate plots automatically at the end of the run:
+
+```bash
+python -m rbeesec.run_experiment_example --preset comprehensive --plot-results
+```
+
 You can still override any individual parameter on top of the preset, for example:
 
 ```bash
 python -m rbeesec.run_experiment_example \
 	--preset comprehensive \
+	--plot-results \
 	--svc-n-iter 150 \
 	--mlp-n-iter 100
 ```
+
+Useful plotting flags on the runner:
+- `--plot-results`
+- `--plot-output-dir /path/to/plots`
+- `--plot-metric auto`, `test_accuracy`, or `test_balanced_accuracy`
+- `--plot-history-metric best_so_far` or `score_mean`
+- `--plot-format png`
 
 Plotting experiment results:
 - Run the example benchmark first so the CSV files are written.

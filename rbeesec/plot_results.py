@@ -234,18 +234,35 @@ def plot_convergence_by_dataset(history: pd.DataFrame, metric: str, output_path:
     plt.close(fig)
 
 
-def main() -> None:
-    args = _parse_args()
-    results_dir = _resolve_results_dir(args.results_dir)
-    output_dir = args.output_dir or (results_dir / 'plots')
+def generate_plots(
+    results_dir: Path,
+    output_dir: Path | None = None,
+    metric: str = 'test_accuracy',
+    history_metric: str = 'best_so_far',
+    image_format: str = 'png',
+) -> Path:
+    output_dir = output_dir or (results_dir / 'plots')
     output_dir.mkdir(parents=True, exist_ok=True)
 
     results = _load_csv_group(results_dir, '*_results.csv')
     history = _load_csv_group(results_dir, '*_history.csv')
 
-    plot_metric_by_dataset(results, args.metric, output_dir / f'metric_by_dataset.{args.format}')
-    plot_metric_heatmap(results, args.metric, output_dir / f'metric_heatmap.{args.format}')
-    plot_convergence_by_dataset(history, args.history_metric, output_dir / f'convergence_by_dataset.{args.format}')
+    plot_metric_by_dataset(results, metric, output_dir / f'metric_by_dataset.{image_format}')
+    plot_metric_heatmap(results, metric, output_dir / f'metric_heatmap.{image_format}')
+    plot_convergence_by_dataset(history, history_metric, output_dir / f'convergence_by_dataset.{image_format}')
+    return output_dir
+
+
+def main() -> None:
+    args = _parse_args()
+    results_dir = _resolve_results_dir(args.results_dir)
+    output_dir = generate_plots(
+        results_dir=results_dir,
+        output_dir=args.output_dir,
+        metric=args.metric,
+        history_metric=args.history_metric,
+        image_format=args.format,
+    )
 
     print(f'Plots written to {output_dir.resolve()}')
 

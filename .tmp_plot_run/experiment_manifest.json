@@ -1,0 +1,34 @@
+{
+  "preset": "standard",
+  "methods": [
+    "adaptive_rbeesec",
+    "random_search"
+  ],
+  "output_dir": "/home/mehdi/Documents/repos/rbeesec/.tmp_plot_run",
+  "log_file": "/home/mehdi/Documents/repos/rbeesec/.tmp_plot_run/experiment.log",
+  "log_level": "INFO",
+  "plotting": {
+    "enabled": true,
+    "output_dir": "/home/mehdi/Documents/repos/rbeesec/.tmp_plot_run/plots",
+    "metric": "auto",
+    "history_metric": "best_so_far",
+    "format": "png"
+  },
+  "svc": {
+    "outer_splits": 2,
+    "inner_splits": 2,
+    "n_iter": 1,
+    "inner_repeats": 1,
+    "seed": 42,
+    "metric": "accuracy"
+  },
+  "mlp": {
+    "n_repeats": 1,
+    "test_size": 0.2,
+    "inner_splits": 2,
+    "n_iter": 1,
+    "inner_repeats": 1,
+    "seed": 123,
+    "metric": "accuracy"
+  }
+}
