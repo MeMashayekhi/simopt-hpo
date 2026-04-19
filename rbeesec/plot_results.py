@@ -1,0 +1,202 @@
+import argparse
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+
+
+def _parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description='Plot benchmark results across datasets and HPO methods.',
+    )
+    parser.add_argument(
+        '--results-dir',
+        type=Path,
+        required=True,
+        help='Directory containing *_results.csv and *_history.csv files.',
+    )
+    parser.add_argument(
+        '--output-dir',
+        type=Path,
+        default=None,
+        help='Directory where figures are written (default: <results-dir>/plots).',
+    )
+    parser.add_argument(
+        '--metric',
+        default='test_accuracy',
+        help='Column from the results CSV to compare across datasets.',
+    )
+    parser.add_argument(
+        '--history-metric',
+        default='best_so_far',
+        help='Column from the history CSV to plot over iterations.',
+    )
+    parser.add_argument(
+        '--format',
+        default='png',
+        help='Image format/extension used when saving figures (default: png).',
+    )
+    return parser.parse_args()
+
+
+def _load_csv_group(results_dir: Path, pattern: str) -> pd.DataFrame:
+    paths = sorted(results_dir.glob(pattern))
+    if not paths:
+        raise FileNotFoundError(f'No files matching {pattern!r} were found in {results_dir}.')
+    frames = [pd.read_csv(path) for path in paths]
+    return pd.concat(frames, ignore_index=True)
+
+
+def _require_columns(frame: pd.DataFrame, required: set[str], label: str) -> None:
+    missing = sorted(required - set(frame.columns))
+    if missing:
+        raise ValueError(f'{label} is missing required columns: {missing}')
+
+
+def plot_metric_by_dataset(results: pd.DataFrame, metric: str, output_path: Path) -> None:
+    _require_columns(results, {'dataset', 'method', metric}, 'results data')
+
+    datasets = list(dict.fromkeys(results['dataset']))
+    methods = list(dict.fromkeys(results['method']))
+    fig_width = max(8.0, 2.8 * len(datasets))
+    fig, ax = plt.subplots(figsize=(fig_width, 5.5), constrained_layout=True)
+
+    base_positions = np.arange(len(datasets), dtype=float)
+    width = 0.8 / max(len(methods), 1)
+
+    for method_index, method in enumerate(methods):
+        positions = base_positions - 0.4 + width / 2 + method_index * width
+        grouped_values = []
+        mean_points_x = []
+        mean_points_y = []
+        for dataset_index, dataset in enumerate(datasets):
+            values = results.loc[
+                (results['dataset'] == dataset) & (results['method'] == method),
+                metric,
+            ].dropna()
+            if values.empty:
+                continue
+            grouped_values.append(values.to_numpy())
+            mean_points_x.append(positions[dataset_index])
+            mean_points_y.append(values.mean())
+
+        if not grouped_values:
+            continue
+
+        valid_positions = [mean_points_x[i] for i in range(len(grouped_values))]
+        box = ax.boxplot(
+            grouped_values,
+            positions=valid_positions,
+            widths=width * 0.9,
+            patch_artist=True,
+            manage_ticks=False,
+            showfliers=False,
+        )
+        color = f'C{method_index % 10}'
+        for patch in box['boxes']:
+            patch.set_facecolor(color)
+            patch.set_alpha(0.35)
+        for median in box['medians']:
+            median.set_color(color)
+            median.set_linewidth(2)
+
+        ax.scatter(mean_points_x, mean_points_y, color=color, s=30, label=method, zorder=3)
+
+    ax.set_xticks(base_positions)
+    ax.set_xticklabels(datasets, rotation=20, ha='right')
+    ax.set_ylabel(metric)
+    ax.set_title(f'{metric} by dataset and method')
+    ax.grid(axis='y', alpha=0.25)
+    ax.legend(title='Method')
+    fig.savefig(output_path, dpi=180)
+    plt.close(fig)
+
+
+def plot_metric_heatmap(results: pd.DataFrame, metric: str, output_path: Path) -> None:
+    _require_columns(results, {'dataset', 'method', metric}, 'results data')
+
+    pivot = results.pivot_table(index='dataset', columns='method', values=metric, aggfunc='mean')
+    fig_width = max(6.0, 1.8 * max(len(pivot.columns), 1))
+    fig_height = max(4.0, 1.2 * max(len(pivot.index), 1))
+    fig, ax = plt.subplots(figsize=(fig_width, fig_height), constrained_layout=True)
+
+    image = ax.imshow(pivot.to_numpy(), aspect='auto', cmap='viridis')
+    ax.set_xticks(np.arange(len(pivot.columns)))
+    ax.set_xticklabels(pivot.columns, rotation=20, ha='right')
+    ax.set_yticks(np.arange(len(pivot.index)))
+    ax.set_yticklabels(pivot.index)
+    ax.set_title(f'Mean {metric} across datasets and methods')
+
+    for row_index in range(len(pivot.index)):
+        for col_index in range(len(pivot.columns)):
+            value = pivot.iat[row_index, col_index]
+            if pd.notna(value):
+                ax.text(col_index, row_index, f'{value:.3f}', ha='center', va='center', color='white', fontsize=9)
+
+    fig.colorbar(image, ax=ax, label=metric)
+    fig.savefig(output_path, dpi=180)
+    plt.close(fig)
+
+
+def plot_convergence_by_dataset(history: pd.DataFrame, metric: str, output_path: Path) -> None:
+    _require_columns(history, {'dataset', 'method', 'iter', metric}, 'history data')
+
+    datasets = list(dict.fromkeys(history['dataset']))
+    methods = list(dict.fromkeys(history['method']))
+    fig, axes = plt.subplots(
+        len(datasets),
+        1,
+        figsize=(9, max(3.5, 3.2 * len(datasets))),
+        sharex=False,
+        constrained_layout=True,
+    )
+    if len(datasets) == 1:
+        axes = [axes]
+
+    for axis, dataset in zip(axes, datasets):
+        subset = history.loc[history['dataset'] == dataset]
+        for method_index, method in enumerate(methods):
+            method_subset = subset.loc[subset['method'] == method]
+            if method_subset.empty:
+                continue
+            aggregated = method_subset.groupby('iter')[metric].agg(['mean', 'std']).reset_index()
+            color = f'C{method_index % 10}'
+            axis.plot(aggregated['iter'], aggregated['mean'], color=color, linewidth=2, label=method)
+            std = aggregated['std'].fillna(0.0)
+            axis.fill_between(
+                aggregated['iter'],
+                aggregated['mean'] - std,
+                aggregated['mean'] + std,
+                color=color,
+                alpha=0.15,
+            )
+        axis.set_title(dataset)
+        axis.set_ylabel(metric)
+        axis.grid(alpha=0.25)
+        axis.legend(title='Method')
+
+    axes[-1].set_xlabel('Iteration')
+    fig.suptitle(f'Convergence by dataset using {metric}', fontsize=14)
+    fig.savefig(output_path, dpi=180)
+    plt.close(fig)
+
+
+def main() -> None:
+    args = _parse_args()
+    results_dir = args.results_dir
+    output_dir = args.output_dir or (results_dir / 'plots')
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    results = _load_csv_group(results_dir, '*_results.csv')
+    history = _load_csv_group(results_dir, '*_history.csv')
+
+    plot_metric_by_dataset(results, args.metric, output_dir / f'metric_by_dataset.{args.format}')
+    plot_metric_heatmap(results, args.metric, output_dir / f'metric_heatmap.{args.format}')
+    plot_convergence_by_dataset(history, args.history_metric, output_dir / f'convergence_by_dataset.{args.format}')
+
+    print(f'Plots written to {output_dir.resolve()}')
+
+
+if __name__ == '__main__':
+    main()
