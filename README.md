@@ -29,6 +29,8 @@ poetry install
 poetry run python -m rbeesec.run_experiment_example
 ```
 
+This default run now uses the `comprehensive` preset and generates plots automatically.
+
 - Run the more thorough comparison with all three methods:
 
 ```bash
@@ -52,6 +54,12 @@ poetry run python -m rbeesec.run_experiment_example \
 	--plot-results
 ```
 
+- Skip automatic plot generation if you only want the CSV outputs:
+
+```bash
+poetry run python -m rbeesec.run_experiment_example --no-plot-results
+```
+
 - Or generate plots later from the saved CSV files:
 
 ```bash
@@ -70,6 +78,7 @@ Experiment presets and logging:
 - The example runner supports `--preset standard` and `--preset comprehensive`.
 - `standard` keeps the smaller demo budget.
 - `comprehensive` expands the search budget and uses all three methods: `adaptive_rbeesec`, `random_search`, and `optuna_tpe`.
+- The bare `python -m rbeesec.run_experiment_example` command now defaults to `comprehensive` and writes plots unless you pass `--no-plot-results`.
 - Each run now writes `experiment.log` and `experiment_manifest.json` into the output directory so the exact methods and parameters are stored with the CSV outputs.
 
 Example comprehensive run:
@@ -82,6 +91,12 @@ To generate plots automatically at the end of the run:
 
 ```bash
 python -m rbeesec.run_experiment_example --preset comprehensive --plot-results
+```
+
+To disable plotting for a specific run:
+
+```bash
+python -m rbeesec.run_experiment_example --no-plot-results
 ```
 
 You can still override any individual parameter on top of the preset, for example:

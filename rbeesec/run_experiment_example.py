@@ -73,7 +73,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     preset_parser = argparse.ArgumentParser(add_help=False)
     preset_parser.add_argument(
         '--preset',
-        default='standard',
+        default='comprehensive',
         choices=sorted(PROFILE_DEFAULTS),
     )
     preset_args, _ = preset_parser.parse_known_args(argv)
@@ -99,7 +99,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         '--output-dir',
         type=Path,
         default=Path('/home/mehdi/OneDrive/Documents/RBEESEC/output'),
-        help='Directory where CSV result files are written (default: current directory)',
+        help='Directory where CSV result files are written.',
     )
     parser.add_argument(
         '--log-file',
@@ -109,9 +109,17 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         '--plot-results',
+        dest='plot_results',
         action='store_true',
-        help='Generate comparison plots automatically after writing the CSV results.',
+        help='Generate comparison plots automatically after writing the CSV results (default: enabled).',
     )
+    parser.add_argument(
+        '--no-plot-results',
+        dest='plot_results',
+        action='store_false',
+        help='Skip plot generation after writing the CSV results.',
+    )
+    parser.set_defaults(plot_results=True)
     parser.add_argument(
         '--plot-output-dir',
         type=Path,
@@ -222,7 +230,7 @@ def main(
     mlp_inner_repeats: int,
     mlp_seed: int,
     mlp_metric: str,
-    plot_results: bool = False,
+    plot_results: bool = True,
     plot_output_dir: Path | None = None,
     plot_metric: str = 'auto',
     plot_history_metric: str = 'best_so_far',
