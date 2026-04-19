@@ -81,6 +81,30 @@ def _require_columns(frame: pd.DataFrame, required: set[str], label: str) -> Non
         raise ValueError(f'{label} is missing required columns: {missing}')
 
 
+def _prepare_history_metric(history: pd.DataFrame, metric: str) -> pd.DataFrame:
+    _require_columns(history, {'dataset', 'method', 'iter'}, 'history data')
+
+    if metric != 'best_so_far':
+        _require_columns(history, {metric}, 'history data')
+        return history
+
+    _require_columns(history, {'score_mean'}, 'history data')
+
+    prepared = history.copy()
+    if 'best_so_far' not in prepared.columns:
+        prepared['best_so_far'] = np.nan
+
+    run_columns = [
+        column for column in ('dataset', 'method', 'fold', 'repeat')
+        if column in prepared.columns
+    ]
+    prepared = prepared.sort_values(run_columns + ['iter']).copy()
+    derived_best = prepared.groupby(run_columns, dropna=False)['score_mean'].cummax()
+    missing_best = prepared['best_so_far'].isna()
+    prepared.loc[missing_best, 'best_so_far'] = derived_best.loc[missing_best]
+    return prepared
+
+
 def plot_metric_by_dataset(results: pd.DataFrame, metric: str, output_path: Path) -> None:
     _require_columns(results, {'dataset', 'method', metric}, 'results data')
 
@@ -167,6 +191,7 @@ def plot_metric_heatmap(results: pd.DataFrame, metric: str, output_path: Path) -
 
 
 def plot_convergence_by_dataset(history: pd.DataFrame, metric: str, output_path: Path) -> None:
+    history = _prepare_history_metric(history, metric)
     _require_columns(history, {'dataset', 'method', 'iter', metric}, 'history data')
 
     datasets = list(dict.fromkeys(history['dataset']))

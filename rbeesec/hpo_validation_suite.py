@@ -138,10 +138,17 @@ def run_random_search(
     for t in range(n_iter):
         cfg = sample_global(space, rng)
         mean_score, std_score, _ = crossval_score(estimator_builder, cfg, X, y, inner_splits, inner_repeats, seed + 1000 + t, metric)
-        rows.append({'iter': t + 1, 'action': 'G', 'score_mean': mean_score, 'score_std': std_score, 'config': json.dumps(cfg)})
         if mean_score > best_score:
             best_score = mean_score
             best_config = cfg
+        rows.append({
+            'iter': t + 1,
+            'action': 'G',
+            'score_mean': mean_score,
+            'score_std': std_score,
+            'best_so_far': best_score,
+            'config': json.dumps(cfg),
+        })
     return SearchResult(best_config=best_config, best_score=best_score, history=pd.DataFrame(rows))
 
 
@@ -247,8 +254,10 @@ def run_optuna_tpe(
     import optuna
     sampler = optuna.samplers.TPESampler(seed=seed)
     rows = []
+    best_score = -np.inf
 
     def objective(trial):
+        nonlocal best_score
         cfg = {}
         for k, spec in space.items():
             if isinstance(spec, FloatParam):
@@ -258,7 +267,15 @@ def run_optuna_tpe(
             elif isinstance(spec, CategoricalParam):
                 cfg[k] = trial.suggest_categorical(k, spec.choices)
         mean_score, std_score, _ = crossval_score(estimator_builder, cfg, X, y, inner_splits, inner_repeats, seed + 3000 + trial.number, metric)
-        rows.append({'iter': trial.number + 1, 'action': 'TPE', 'score_mean': mean_score, 'score_std': std_score, 'config': json.dumps(cfg)})
+        best_score = max(best_score, mean_score)
+        rows.append({
+            'iter': trial.number + 1,
+            'action': 'TPE',
+            'score_mean': mean_score,
+            'score_std': std_score,
+            'best_so_far': best_score,
+            'config': json.dumps(cfg),
+        })
         return mean_score
 
     study = optuna.create_study(direction='maximize', sampler=sampler)
