@@ -383,6 +383,8 @@ def run_bohb(
     inner_repeats: int = 1,
     seed: int = 0,
     metric: str = 'accuracy',
+    output_root: Optional[Path] = None,
+    run_name: Optional[str] = None,
 ) -> SearchResult:
     try:
         from smac import MultiFidelityFacade, Scenario
@@ -421,14 +423,18 @@ def run_bohb(
         })
         return -mean_score
 
-    scenario = Scenario(
-        cs,
-        deterministic=False,
-        n_trials=n_iter,
-        seed=seed,
-        min_budget=1,
-        max_budget=max_budget,
-    )
+    scenario_kwargs = {
+        'deterministic': False,
+        'n_trials': n_iter,
+        'seed': seed,
+        'min_budget': 1,
+        'max_budget': max_budget,
+    }
+    if output_root is not None:
+        output_root.mkdir(parents=True, exist_ok=True)
+        target = _slugify(run_name or f'bohb_seed_{seed}')
+        scenario_kwargs['output_directory'] = output_root / target
+    scenario = Scenario(cs, **scenario_kwargs)
     fac = MultiFidelityFacade(scenario, objective, overwrite=True)
     incumbent = fac.optimize()
     best_config = {k: _to_builtin(v) for k, v in incumbent.items()}
@@ -596,6 +602,8 @@ def run_search_method(
             inner_repeats=inner_repeats,
             seed=seed,
             metric=metric,
+            output_root=smac_output_root,
+            run_name=run_name,
         )
     if method == 'dehb':
         return run_dehb(
