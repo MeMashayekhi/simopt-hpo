@@ -4,16 +4,17 @@ version = "0.1.0"
 description = "rbeesec repository"
 authors = ["Your Name mmashayekhi"]
 readme = "README.md"
+package-mode = false
 
 [tool.poetry.dependencies]
 python = "^3.11"
 scikit-learn = ">=1.4"
-pandas = "^3.0.2"
+numpy = ">=2,<2.7"
+pandas = ">=2.2,<3.0"
 matplotlib = ">=3.8"
 optuna = ">=3.6"
 ConfigSpace = ">=0.7"
 smac = ">=2.1"
-dehb = ">=0.1.2"
 
 [tool.poetry.group.dev.dependencies]
 # Add dev dependencies here, e.g. pytest = "^7.0"

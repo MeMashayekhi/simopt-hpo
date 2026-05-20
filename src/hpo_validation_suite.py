@@ -1,8 +1,10 @@
 
 import json
 import math
+import re
 from collections import deque
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -22,6 +24,10 @@ def _to_builtin(x):
     if isinstance(x, (np.floating,)):
         return float(x)
     return x
+
+
+def _slugify(text: str) -> str:
+    return re.sub(r'[^A-Za-z0-9_.-]+', '_', text).strip('_')
 
 
 def config_to_key(config: Dict[str, Any]) -> str:
@@ -314,6 +320,8 @@ def run_smac3(
     inner_repeats: int = 1,
     seed: int = 0,
     metric: str = 'accuracy',
+    output_root: Optional[Path] = None,
+    run_name: Optional[str] = None,
 ) -> SearchResult:
     try:
         from smac import HyperparameterOptimizationFacade, Scenario
@@ -349,7 +357,16 @@ def run_smac3(
         })
         return -mean_score
 
-    scenario = Scenario(cs, deterministic=False, n_trials=n_iter, seed=seed)
+    scenario_kwargs = {
+        'deterministic': False,
+        'n_trials': n_iter,
+        'seed': seed,
+    }
+    if output_root is not None:
+        output_root.mkdir(parents=True, exist_ok=True)
+        target = _slugify(run_name or f'smac3_seed_{seed}')
+        scenario_kwargs['output_directory'] = output_root / target
+    scenario = Scenario(cs, **scenario_kwargs)
     fac = HyperparameterOptimizationFacade(scenario, objective, overwrite=True)
     incumbent = fac.optimize()
     best_config = {k: _to_builtin(v) for k, v in incumbent.items()}
@@ -438,12 +455,17 @@ def run_dehb(
     rows = []
     best_score = -np.inf
     best_config = None
-    max_budget = max(1, int(inner_repeats))
+    target_repeats = max(1, int(inner_repeats))
+    min_budget = 1
+    max_budget = max(2, target_repeats)
 
     def objective(config, budget=None):
         nonlocal best_score, best_config
         cfg = {k: _to_builtin(v) for k, v in config.items()}
-        repeats = max(1, int(round(budget))) if budget is not None else max_budget
+        if budget is None:
+            repeats = target_repeats
+        else:
+            repeats = min(target_repeats, max(1, int(round(budget))))
         mean_score, std_score, _ = crossval_score(
             estimator_builder,
             cfg,
@@ -473,7 +495,7 @@ def run_dehb(
     dehb = DEHB(
         f=objective,
         cs=cs,
-        min_fidelity=1,
+        min_fidelity=min_budget,
         max_fidelity=max_budget,
         n_workers=1,
         output_path=output_path,
@@ -499,6 +521,8 @@ def run_search_method(
     inner_repeats: int,
     seed: int,
     metric: str,
+    smac_output_root: Optional[Path] = None,
+    run_name: Optional[str] = None,
 ) -> SearchResult:
     if method == 'adaptive_rbeesec':
         return run_adaptive_rbeesec(
@@ -547,6 +571,8 @@ def run_search_method(
             inner_repeats=inner_repeats,
             seed=seed,
             metric=metric,
+            output_root=smac_output_root,
+            run_name=run_name,
         )
     if method == 'bohb':
         return run_bohb(
@@ -588,8 +614,12 @@ def nested_cv_benchmark(
     seed: int = 0,
     metric: str = 'accuracy',
     label: str = 'dataset',
+    output_dir: Optional[Path] = None,
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
     outer = StratifiedKFold(n_splits=outer_splits, shuffle=True, random_state=seed)
+    smac_output_root = (output_dir / 'smac3_output') if output_dir is not None else None
+    if smac_output_root is not None:
+        smac_output_root.mkdir(parents=True, exist_ok=True)
     all_rows = []
     histories = []
     for fold_id, (tr, te) in enumerate(outer.split(X, y), start=1):
@@ -606,6 +636,8 @@ def nested_cv_benchmark(
                 inner_repeats=inner_repeats,
                 seed=seed + fold_id,
                 metric=metric,
+                smac_output_root=smac_output_root,
+                run_name=f'{label}__nested_fold_{fold_id}__{method}',
             )
             est = estimator_builder(res.best_config, seed + 9000 + fold_id)
             est.fit(Xtr, ytr)
@@ -643,8 +675,12 @@ def repeated_holdout_benchmark(
     seed: int = 0,
     metric: str = 'accuracy',
     label: str = 'dataset',
+    output_dir: Optional[Path] = None,
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
     splitter = StratifiedShuffleSplit(n_splits=n_repeats, test_size=test_size, random_state=seed)
+    smac_output_root = (output_dir / 'smac3_output') if output_dir is not None else None
+    if smac_output_root is not None:
+        smac_output_root.mkdir(parents=True, exist_ok=True)
     all_rows = []
     histories = []
     for rep, (tr, te) in enumerate(splitter.split(X, y), start=1):
@@ -661,6 +697,8 @@ def repeated_holdout_benchmark(
                 inner_repeats=inner_repeats,
                 seed=seed + rep,
                 metric=metric,
+                smac_output_root=smac_output_root,
+                run_name=f'{label}__holdout_repeat_{rep}__{method}',
             )
             est = estimator_builder(res.best_config, seed + 11000 + rep)
             est.fit(Xtr, ytr)

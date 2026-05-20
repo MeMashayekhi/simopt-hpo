@@ -44,7 +44,7 @@ def _parse_args() -> argparse.Namespace:
 
 
 def _looks_like_results_dir(path: Path) -> bool:
-    return path.exists() and any(path.glob('*_results.csv')) and any(path.glob('*_history.csv'))
+    return path.exists() and any(path.rglob('*_results.csv')) and any(path.rglob('*_history.csv'))
 
 
 def _resolve_results_dir(requested: Path | None) -> Path:
@@ -68,7 +68,9 @@ def _resolve_results_dir(requested: Path | None) -> Path:
 
 
 def _load_csv_group(results_dir: Path, pattern: str) -> pd.DataFrame:
-    paths = sorted(results_dir.glob(pattern))
+    # Search recursively so method-specific subdirectories (for example smac3_output)
+    # are included in aggregate plotting.
+    paths = sorted(results_dir.rglob(pattern))
     if not paths:
         raise FileNotFoundError(f'No files matching {pattern!r} were found in {results_dir}.')
     frames = [pd.read_csv(path) for path in paths]

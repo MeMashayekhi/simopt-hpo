@@ -35,6 +35,9 @@ except ImportError:
 log = logging.getLogger(__name__)
 
 ALL_METHODS = ['adaptive_rbeesec', 'random_search', 'optuna_tpe', 'smac3', 'bohb', 'dehb']
+COMPREHENSIVE_METHODS = ['adaptive_rbeesec', 'random_search', 'optuna_tpe', 'smac3', 'bohb']
+if sys.version_info < (3, 13):
+    COMPREHENSIVE_METHODS.append('dehb')
 
 
 @dataclass(frozen=True)
@@ -79,7 +82,7 @@ PROFILE_DEFAULTS = {
         'mlp_metric': 'accuracy',
     },
     'comprehensive': {
-        'methods': ['adaptive_rbeesec', 'random_search', 'optuna_tpe', 'smac3', 'bohb', 'dehb'],
+        'methods': COMPREHENSIVE_METHODS,
         'datasets': ALL_DATASET_LABELS,
         'svc_outer_splits': 10,
         'svc_inner_splits': 5,
@@ -245,7 +248,7 @@ def _ensure_optional_dependencies(methods: list[str]) -> None:
     if missing:
         joined = '; '.join(missing)
         raise ModuleNotFoundError(
-            f'Missing optional optimizer dependencies: {joined}. Install project dependencies via poetry install.'
+            f'Missing optional optimizer dependencies: {joined}. Install base dependencies via poetry install; install DEHB manually only if you plan to run method dehb.'
         )
 
 
@@ -395,6 +398,7 @@ def main(
             seed=fold_seed,
             metric=svc_metric,
             label=dataset_label,
+            output_dir=output_dir,
         )
         svc_results_frames.append(results)
         svc_history_frames.append(history)
@@ -436,6 +440,7 @@ def main(
             seed=rep_seed,
             metric=mlp_metric,
             label=dataset_label,
+            output_dir=output_dir,
         )
         mlp_results_frames.append(results2)
         mlp_history_frames.append(history2)
