@@ -5,7 +5,6 @@
 # Python environments and caches
 .venv/
 smac3_output/
-.vscode/
 output/
 __pycache__/
 *.py[cod]
