@@ -74,6 +74,8 @@ What gets written to the output directory:
 - `*_results.csv`: per-fold or per-repeat benchmark results.
 - `*_history.csv`: per-iteration search traces for each method.
 - `*_summary.csv`: aggregated mean and standard deviation summaries.
+- `adaptive_global_p0_ablation_results.csv`: adaptive-RBEESEC ablation sweep results over initial global-search probability.
+- `adaptive_global_p0_ablation_history.csv`: per-iteration traces for the ablation sweep.
 - `experiment.log`: run log with methods and benchmark settings.
 - `experiment_manifest.json`: machine-readable run configuration.
 - `plots/`: generated figures when plotting is enabled.
@@ -123,6 +125,9 @@ Useful plotting flags on the runner:
 - `--plot-metric auto`, `test_accuracy`, or `test_balanced_accuracy`
 - `--plot-history-metric best_so_far` or `score_mean`
 - `--plot-format png`
+- `--run-global-ablation` / `--no-run-global-ablation`
+- `--ablation-global-p0 0.20 0.35 0.50 0.65 0.80`
+- `--ablation-model svc` or `mlp`
 
 Plotting experiment results:
 - Run the example benchmark first so the CSV files are written.
@@ -144,11 +149,16 @@ This creates:
 - `metric_by_dataset.png`: distribution of the chosen test metric for each method on each dataset.
 - `metric_heatmap.png`: mean metric value for each dataset/method pair.
 - `convergence_by_dataset.png`: average search progress across iterations for each dataset.
+- `friedman_<metric>.csv`: Friedman omnibus test summary across datasets.
+- `nemenyi_posthoc_<metric>.csv`: Nemenyi pairwise post-hoc comparisons.
+- `critical_difference_<metric>.png`: critical difference diagram for average method ranks.
+- `global_search_ablation_convergence.png` and `global_search_ablation_final_<metric>.png`: ablation figures when ablation CSVs are present.
 
 Useful flags:
 - `--metric test_accuracy` or `--metric test_balanced_accuracy`
 - `--history-metric best_so_far` or `--history-metric score_mean`
 - `--format png` to change the output file extension if needed
+- `--alpha 0.05` for Friedman/Nemenyi significance level
 
 Suggested next extension points:
 - Replace the current OpenML-only dataset loading with a local cached copy for fully offline reproducibility.

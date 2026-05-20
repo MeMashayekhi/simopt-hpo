@@ -198,6 +198,32 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default='png',
         help='Image format/extension used for plots when --plot-results is enabled.',
     )
+    parser.add_argument(
+        '--run-global-ablation',
+        dest='run_global_ablation',
+        action='store_true',
+        help='Run adaptive_rbeesec ablation over different initial global-search probabilities.',
+    )
+    parser.add_argument(
+        '--no-run-global-ablation',
+        dest='run_global_ablation',
+        action='store_false',
+        help='Skip adaptive_rbeesec global-search ablation.',
+    )
+    parser.set_defaults(run_global_ablation=True)
+    parser.add_argument(
+        '--ablation-global-p0',
+        nargs='+',
+        type=float,
+        default=[0.20, 0.35, 0.50, 0.65, 0.80],
+        help='Initial global-search probabilities for adaptive_rbeesec ablation.',
+    )
+    parser.add_argument(
+        '--ablation-model',
+        default='svc',
+        choices=['svc', 'mlp'],
+        help='Model family used for global-search ablation runs.',
+    )
     parser.add_argument('--log-level', default='INFO', choices=['DEBUG', 'INFO', 'WARNING', 'ERROR'], help='Logging verbosity (default: INFO)')
 
     # SVC / nested-CV arguments
@@ -327,6 +353,11 @@ def _write_manifest(output_dir: Path, args: argparse.Namespace, log_file: Path) 
             'history_metric': args.plot_history_metric,
             'format': args.plot_format,
         },
+        'global_search_ablation': {
+            'enabled': args.run_global_ablation,
+            'global_p0': args.ablation_global_p0,
+            'model': args.ablation_model,
+        },
         'svc': {
             'outer_splits': args.svc_outer_splits,
             'inner_splits': args.svc_inner_splits,
@@ -372,6 +403,9 @@ def main(
     plot_metric: str = 'auto',
     plot_history_metric: str = 'best_so_far',
     plot_format: str = 'png',
+    run_global_ablation: bool = True,
+    ablation_global_p0: list[float] | None = None,
+    ablation_model: str = 'svc',
 ) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     loaded_datasets = _load_requested_datasets(datasets)
@@ -475,6 +509,75 @@ def main(
             f"Plots written to {plots_dir.resolve()} | metric={resolved_plot_metric} | history_metric={plot_history_metric} | format={plot_format}"
         )
 
+    if run_global_ablation:
+        p0_values = sorted(set(ablation_global_p0 or [0.20, 0.35, 0.50, 0.65, 0.80]))
+        invalid = [value for value in p0_values if not (0.0 < value < 1.0)]
+        if invalid:
+            raise ValueError(f'All --ablation-global-p0 values must be in (0, 1). Invalid: {invalid}')
+
+        ablation_results_frames = []
+        ablation_history_frames = []
+        for global_p0 in p0_values:
+            log.info(
+                f"Starting global-search ablation run: model={ablation_model} | p0_global={global_p0:.2f}"
+            )
+            for dataset_index, (dataset_label, X, y) in enumerate(loaded_datasets, start=1):
+                run_seed = (svc_seed if ablation_model == 'svc' else mlp_seed) + 1000 * dataset_index + int(global_p0 * 100)
+                if ablation_model == 'svc':
+                    results_ab, history_ab = nested_cv_benchmark(
+                        X=X,
+                        y=y,
+                        estimator_builder=svc_builder,
+                        space=SVC_SPACE,
+                        methods=['adaptive_rbeesec'],
+                        outer_splits=svc_outer_splits,
+                        inner_splits=svc_inner_splits,
+                        n_iter=svc_n_iter,
+                        inner_repeats=svc_inner_repeats,
+                        seed=run_seed,
+                        metric=svc_metric,
+                        label=dataset_label,
+                        output_dir=output_dir,
+                        adaptive_p0_global=global_p0,
+                    )
+                else:
+                    results_ab, history_ab = repeated_holdout_benchmark(
+                        X=X,
+                        y=y,
+                        estimator_builder=mlp_builder,
+                        space=MLP_SPACE,
+                        methods=['adaptive_rbeesec'],
+                        n_repeats=mlp_n_repeats,
+                        test_size=mlp_test_size,
+                        inner_splits=mlp_inner_splits,
+                        n_iter=mlp_n_iter,
+                        inner_repeats=mlp_inner_repeats,
+                        seed=run_seed,
+                        metric=mlp_metric,
+                        label=dataset_label,
+                        output_dir=output_dir,
+                        adaptive_p0_global=global_p0,
+                    )
+                results_ab = results_ab.copy()
+                history_ab = history_ab.copy()
+                results_ab['ablation_global_p0'] = global_p0
+                history_ab['ablation_global_p0'] = global_p0
+                results_ab['ablation_model'] = ablation_model
+                history_ab['ablation_model'] = ablation_model
+                ablation_results_frames.append(results_ab)
+                ablation_history_frames.append(history_ab)
+
+        if ablation_results_frames:
+            ablation_results_all = pd.concat(ablation_results_frames, ignore_index=True)
+            ablation_history_all = pd.concat(ablation_history_frames, ignore_index=True)
+            ablation_results_path = output_dir / 'adaptive_global_p0_ablation_results.csv'
+            ablation_history_path = output_dir / 'adaptive_global_p0_ablation_history.csv'
+            ablation_results_all.to_csv(ablation_results_path, index=False)
+            ablation_history_all.to_csv(ablation_history_path, index=False)
+            summarize_results(ablation_results_all).to_csv(output_dir / 'adaptive_global_p0_ablation_summary.csv', index=False)
+            log.info(f"Global-search ablation results written to {ablation_results_path}")
+            log.info(f"Global-search ablation history written to {ablation_history_path}")
+
     log.info(f"All experiments done. Output directory: {output_dir.resolve()}")
 
 
@@ -511,4 +614,7 @@ if __name__ == '__main__':
         plot_metric=args.plot_metric,
         plot_history_metric=args.plot_history_metric,
         plot_format=args.plot_format,
+        run_global_ablation=args.run_global_ablation,
+        ablation_global_p0=args.ablation_global_p0,
+        ablation_model=args.ablation_model,
     )

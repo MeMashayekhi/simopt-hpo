@@ -1,9 +1,11 @@
 import argparse
+import itertools
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from scipy import stats
 
 
 DEFAULT_EXAMPLE_RESULTS_DIR = Path(__file__).resolve().parents[1] / 'output'
@@ -40,6 +42,12 @@ def _parse_args() -> argparse.Namespace:
         default='png',
         help='Image format/extension used when saving figures (default: png).',
     )
+    parser.add_argument(
+        '--alpha',
+        type=float,
+        default=0.05,
+        help='Significance level for Friedman/Nemenyi tests and the critical difference diagram.',
+    )
     return parser.parse_args()
 
 
@@ -67,14 +75,212 @@ def _resolve_results_dir(requested: Path | None) -> Path:
     )
 
 
-def _load_csv_group(results_dir: Path, pattern: str) -> pd.DataFrame:
+def _load_csv_group(
+    results_dir: Path,
+    pattern: str,
+    exclude_substrings: list[str] | None = None,
+) -> pd.DataFrame:
     # Search recursively so method-specific subdirectories (for example smac3_output)
     # are included in aggregate plotting.
     paths = sorted(results_dir.rglob(pattern))
+    if exclude_substrings:
+        paths = [
+            path for path in paths
+            if all(token.lower() not in str(path).lower() for token in exclude_substrings)
+        ]
     if not paths:
         raise FileNotFoundError(f'No files matching {pattern!r} were found in {results_dir}.')
-    frames = [pd.read_csv(path) for path in paths]
+    frames = []
+    for path in paths:
+        frame = pd.read_csv(path)
+        frame['source_file'] = path.name
+        frames.append(frame)
     return pd.concat(frames, ignore_index=True)
+
+
+def _dataset_method_matrix(results: pd.DataFrame, metric: str) -> pd.DataFrame:
+    _require_columns(results, {'dataset', 'method', metric}, 'results data')
+    grouped = (
+        results.groupby(['dataset', 'method'], dropna=False)[metric]
+        .mean()
+        .reset_index()
+    )
+    pivot = grouped.pivot(index='dataset', columns='method', values=metric)
+    pivot = pivot.dropna(axis=0, how='any')
+    if pivot.empty:
+        raise ValueError('No complete dataset rows found for all methods; cannot run Friedman/Nemenyi tests.')
+    return pivot
+
+
+def _compute_friedman_nemenyi(results: pd.DataFrame, metric: str, alpha: float) -> tuple[pd.DataFrame, pd.DataFrame, float]:
+    pivot = _dataset_method_matrix(results, metric)
+    methods = list(pivot.columns)
+    k = len(methods)
+    n = len(pivot.index)
+    if k < 2:
+        raise ValueError('Friedman test requires at least two methods.')
+    if n < 2:
+        raise ValueError('Friedman test requires at least two datasets (blocks).')
+
+    ranks = pivot.rank(axis=1, method='average', ascending=False)
+    avg_ranks = ranks.mean(axis=0)
+
+    statistic, p_value = stats.friedmanchisquare(*[pivot[method].to_numpy() for method in methods])
+
+    se = np.sqrt(k * (k + 1) / (6.0 * n))
+    q_alpha = stats.studentized_range.isf(alpha, k, np.inf) / np.sqrt(2.0)
+    critical_difference = float(q_alpha * se)
+
+    friedman_table = pd.DataFrame(
+        [{
+            'metric': metric,
+            'alpha': alpha,
+            'n_datasets': n,
+            'n_methods': k,
+            'friedman_chi_square': float(statistic),
+            'friedman_p_value': float(p_value),
+            'critical_difference': critical_difference,
+        }]
+    )
+
+    posthoc_rows = []
+    for m1, m2 in itertools.combinations(methods, 2):
+        diff = float(abs(avg_ranks[m1] - avg_ranks[m2]))
+        q_stat = diff / se
+        p_nemenyi = float(stats.studentized_range.sf(q_stat * np.sqrt(2.0), k, np.inf))
+        posthoc_rows.append({
+            'method_a': m1,
+            'method_b': m2,
+            'avg_rank_a': float(avg_ranks[m1]),
+            'avg_rank_b': float(avg_ranks[m2]),
+            'abs_rank_diff': diff,
+            'q_stat': float(q_stat),
+            'p_value_nemenyi': p_nemenyi,
+            'significant': bool(diff > critical_difference),
+        })
+    posthoc_table = pd.DataFrame(posthoc_rows).sort_values('p_value_nemenyi', ignore_index=True)
+    return friedman_table, posthoc_table, critical_difference
+
+
+def plot_critical_difference_diagram(results: pd.DataFrame, metric: str, alpha: float, output_path: Path) -> None:
+    pivot = _dataset_method_matrix(results, metric)
+    methods = list(pivot.columns)
+    k = len(methods)
+    n = len(pivot.index)
+    ranks = pivot.rank(axis=1, method='average', ascending=False)
+    avg_ranks = ranks.mean(axis=0).sort_values()
+
+    se = np.sqrt(k * (k + 1) / (6.0 * n))
+    q_alpha = stats.studentized_range.isf(alpha, k, np.inf) / np.sqrt(2.0)
+    cd = float(q_alpha * se)
+
+    ordered_methods = list(avg_ranks.index)
+    ordered_ranks = [float(avg_ranks[m]) for m in ordered_methods]
+
+    intervals: list[tuple[int, int]] = []
+    for i in range(len(ordered_methods)):
+        farthest = i
+        for j in range(i + 1, len(ordered_methods)):
+            if ordered_ranks[j] - ordered_ranks[i] <= cd:
+                farthest = j
+            else:
+                break
+        if farthest > i:
+            candidate = (i, farthest)
+            if not any(start <= candidate[0] and end >= candidate[1] for start, end in intervals):
+                intervals.append(candidate)
+
+    fig_height = max(4.0, 2.0 + 0.45 * len(ordered_methods))
+    fig, ax = plt.subplots(figsize=(10.5, fig_height), constrained_layout=True)
+    y_top = 1.0 + 0.18 * max(1, len(intervals))
+
+    ax.hlines(1.0, 1, k, color='black', linewidth=1.2)
+    for r in range(1, k + 1):
+        ax.vlines(r, 0.97, 1.03, color='black', linewidth=1)
+        ax.text(r, 0.95, str(r), ha='center', va='top', fontsize=9)
+
+    for idx, (method, rank_value) in enumerate(zip(ordered_methods, ordered_ranks)):
+        y_label = 0.82 - 0.06 * idx
+        ax.vlines(rank_value, y_label + 0.02, 1.0, color='black', linewidth=1)
+        ax.plot(rank_value, 1.0, marker='o', color=f'C{idx % 10}', markersize=5)
+        ax.text(rank_value, y_label, f'{method} ({rank_value:.2f})', ha='center', va='top', fontsize=9)
+
+    for level, (start_idx, end_idx) in enumerate(intervals):
+        y = 1.08 + 0.08 * level
+        start_rank = ordered_ranks[start_idx]
+        end_rank = ordered_ranks[end_idx]
+        ax.hlines(y, start_rank, end_rank, color='black', linewidth=2)
+
+    ax.hlines(y_top, 1.0, 1.0 + cd, color='black', linewidth=2)
+    ax.vlines([1.0, 1.0 + cd], y_top - 0.02, y_top + 0.02, color='black', linewidth=1)
+    ax.text(1.0 + cd / 2.0, y_top + 0.03, f'CD={cd:.3f} (alpha={alpha:.2f})', ha='center', va='bottom', fontsize=10)
+
+    ax.set_xlim(0.8, k + 0.2)
+    ax.set_ylim(0.2, y_top + 0.15)
+    ax.set_title(f'Critical Difference Diagram ({metric}, N={n} datasets)')
+    ax.set_xticks([])
+    ax.set_yticks([])
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+
+    fig.savefig(output_path, dpi=180)
+    plt.close(fig)
+
+
+def plot_global_search_ablation(results: pd.DataFrame, history: pd.DataFrame, metric: str, output_dir: Path, image_format: str) -> list[Path]:
+    generated = []
+    if not history.empty and {'ablation_global_p0', 'iter', 'best_so_far'}.issubset(history.columns):
+        converged = (
+            history.groupby(['ablation_global_p0', 'iter'])['best_so_far']
+            .agg(['mean', 'std'])
+            .reset_index()
+            .sort_values(['ablation_global_p0', 'iter'])
+        )
+        fig, ax = plt.subplots(figsize=(9.0, 5.2), constrained_layout=True)
+        for idx, p0 in enumerate(sorted(converged['ablation_global_p0'].unique())):
+            subset = converged.loc[converged['ablation_global_p0'] == p0]
+            color = f'C{idx % 10}'
+            ax.plot(subset['iter'], subset['mean'], color=color, linewidth=2, label=f'p0(G)={p0:.2f}')
+            std = subset['std'].fillna(0.0)
+            ax.fill_between(subset['iter'], subset['mean'] - std, subset['mean'] + std, color=color, alpha=0.12)
+        ax.set_xlabel('Iteration')
+        ax.set_ylabel('best_so_far')
+        ax.set_title('Adaptive global-search ablation: convergence by initial p0(G)')
+        ax.grid(alpha=0.25)
+        ax.legend(title='Initial global-search probability')
+        out = output_dir / f'global_search_ablation_convergence.{image_format}'
+        fig.savefig(out, dpi=180)
+        plt.close(fig)
+        generated.append(out)
+
+    if not results.empty and {'ablation_global_p0', 'dataset', 'method', metric}.issubset(results.columns):
+        summary = (
+            results.groupby(['ablation_global_p0', 'dataset'])[metric]
+            .mean()
+            .groupby('ablation_global_p0')
+            .agg(['mean', 'std'])
+            .reset_index()
+            .sort_values('ablation_global_p0')
+        )
+        fig, ax = plt.subplots(figsize=(8.0, 4.8), constrained_layout=True)
+        ax.errorbar(
+            summary['ablation_global_p0'],
+            summary['mean'],
+            yerr=summary['std'].fillna(0.0),
+            fmt='o-',
+            capsize=4,
+            linewidth=2,
+        )
+        ax.set_xlabel('Initial global-search probability p0(G)')
+        ax.set_ylabel(f'Mean dataset-level {metric}')
+        ax.set_title('Global-search ablation: final performance vs initial p0(G)')
+        ax.grid(alpha=0.25)
+        out = output_dir / f'global_search_ablation_final_{metric}.{image_format}'
+        fig.savefig(out, dpi=180)
+        plt.close(fig)
+        generated.append(out)
+
+    return generated
 
 
 def _require_columns(frame: pd.DataFrame, required: set[str], label: str) -> None:
@@ -242,16 +448,41 @@ def generate_plots(
     metric: str = 'test_accuracy',
     history_metric: str = 'best_so_far',
     image_format: str = 'png',
+    alpha: float = 0.05,
 ) -> Path:
     output_dir = output_dir or (results_dir / 'plots')
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    results = _load_csv_group(results_dir, '*_results.csv')
-    history = _load_csv_group(results_dir, '*_history.csv')
+    results = _load_csv_group(results_dir, '*_results.csv', exclude_substrings=['ablation'])
+    history = _load_csv_group(results_dir, '*_history.csv', exclude_substrings=['ablation'])
 
     plot_metric_by_dataset(results, metric, output_dir / f'metric_by_dataset.{image_format}')
     plot_metric_heatmap(results, metric, output_dir / f'metric_heatmap.{image_format}')
     plot_convergence_by_dataset(history, history_metric, output_dir / f'convergence_by_dataset.{image_format}')
+
+    friedman_table, nemenyi_table, _ = _compute_friedman_nemenyi(results, metric, alpha)
+    friedman_table.to_csv(output_dir / f'friedman_{metric}.csv', index=False)
+    nemenyi_table.to_csv(output_dir / f'nemenyi_posthoc_{metric}.csv', index=False)
+    plot_critical_difference_diagram(
+        results=results,
+        metric=metric,
+        alpha=alpha,
+        output_path=output_dir / f'critical_difference_{metric}.{image_format}',
+    )
+
+    ablation_results_path = results_dir / 'adaptive_global_p0_ablation_results.csv'
+    ablation_history_path = results_dir / 'adaptive_global_p0_ablation_history.csv'
+    if ablation_results_path.exists() and ablation_history_path.exists():
+        ablation_results = pd.read_csv(ablation_results_path)
+        ablation_history = pd.read_csv(ablation_history_path)
+        plot_global_search_ablation(
+            results=ablation_results,
+            history=ablation_history,
+            metric=metric,
+            output_dir=output_dir,
+            image_format=image_format,
+        )
+
     return output_dir
 
 
@@ -264,6 +495,7 @@ def main() -> None:
         metric=args.metric,
         history_metric=args.history_metric,
         image_format=args.format,
+        alpha=args.alpha,
     )
 
     print(f'Plots written to {output_dir.resolve()}')

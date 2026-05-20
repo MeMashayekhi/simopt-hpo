@@ -523,8 +523,18 @@ def run_search_method(
     metric: str,
     smac_output_root: Optional[Path] = None,
     run_name: Optional[str] = None,
+    adaptive_p0_global: Optional[float] = None,
 ) -> SearchResult:
     if method == 'adaptive_rbeesec':
+        p0 = None
+        if adaptive_p0_global is not None:
+            remaining = max(0.0, 1.0 - float(adaptive_p0_global))
+            p0 = {
+                'G': float(adaptive_p0_global),
+                'L': remaining / 3.0,
+                'R': remaining / 3.0,
+                'C': remaining / 3.0,
+            }
         return run_adaptive_rbeesec(
             estimator_builder,
             space,
@@ -535,6 +545,7 @@ def run_search_method(
             inner_repeats=inner_repeats,
             seed=seed,
             metric=metric,
+            p0=p0,
         )
     if method == 'random_search':
         return run_random_search(
@@ -615,6 +626,7 @@ def nested_cv_benchmark(
     metric: str = 'accuracy',
     label: str = 'dataset',
     output_dir: Optional[Path] = None,
+    adaptive_p0_global: Optional[float] = None,
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
     outer = StratifiedKFold(n_splits=outer_splits, shuffle=True, random_state=seed)
     smac_output_root = (output_dir / 'smac3_output') if output_dir is not None else None
@@ -638,6 +650,7 @@ def nested_cv_benchmark(
                 metric=metric,
                 smac_output_root=smac_output_root,
                 run_name=f'{label}__nested_fold_{fold_id}__{method}',
+                adaptive_p0_global=adaptive_p0_global,
             )
             est = estimator_builder(res.best_config, seed + 9000 + fold_id)
             est.fit(Xtr, ytr)
@@ -676,6 +689,7 @@ def repeated_holdout_benchmark(
     metric: str = 'accuracy',
     label: str = 'dataset',
     output_dir: Optional[Path] = None,
+    adaptive_p0_global: Optional[float] = None,
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
     splitter = StratifiedShuffleSplit(n_splits=n_repeats, test_size=test_size, random_state=seed)
     smac_output_root = (output_dir / 'smac3_output') if output_dir is not None else None
@@ -699,6 +713,7 @@ def repeated_holdout_benchmark(
                 metric=metric,
                 smac_output_root=smac_output_root,
                 run_name=f'{label}__holdout_repeat_{rep}__{method}',
+                adaptive_p0_global=adaptive_p0_global,
             )
             est = estimator_builder(res.best_config, seed + 11000 + rep)
             est.fit(Xtr, ytr)
