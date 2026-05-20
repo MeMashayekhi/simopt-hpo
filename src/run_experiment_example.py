@@ -6,15 +6,15 @@ import sys
 from pathlib import Path
 
 from sklearn.datasets import load_breast_cancer, load_wine
-from .config import MLP_SPACE, SVC_SPACE
-from .hpo_validation_suite import (
+from rbeesec.config import MLP_SPACE, SVC_SPACE
+from rbeesec.hpo_validation_suite import (
     nested_cv_benchmark,
     repeated_holdout_benchmark,
     summarize_results,
     svc_builder,
     mlp_builder,
 )
-from .plot_results import generate_plots
+from rbeesec.plot_results import generate_plots
 
 log = logging.getLogger(__name__)
 
