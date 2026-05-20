@@ -3,7 +3,7 @@
 This script provides a working experiment harness for the revised paper.
 
 Included:
-- Adaptive R-BEESE-C with four actions: global, local, refine, and choice search.
+- Adaptive ASHET with four actions: global, local, refine, and choice search.
 - Nested cross-validation for small/medium tabular tasks.
 - Repeated stratified holdout for heavier models.
 - Built-in examples for SVC and MLPClassifier.
@@ -13,7 +13,7 @@ Included:
 Main functions:
 - `nested_cv_benchmark(...)`
 - `repeated_holdout_benchmark(...)`
-- `run_adaptive_rbeesec(...)`
+- `run_adaptive_ashet(...)`
 - `run_random_search(...)`
 - `run_optuna_tpe(...)`
 - `run_smac3(...)`
@@ -30,7 +30,7 @@ poetry install
 - Run the default example benchmark:
 
 ```bash
-poetry run python -m rbeesec.run_experiment_example
+poetry run python -m ashet.run_experiment_example
 ```
 
 This default run now uses the `comprehensive` preset, evaluates all 12 datasets, and generates plots automatically.
@@ -38,7 +38,7 @@ This default run now uses the `comprehensive` preset, evaluates all 12 datasets,
 - Run the more thorough comparison with all methods:
 
 ```bash
-poetry run python -m rbeesec.run_experiment_example --preset comprehensive
+poetry run python -m ashet.run_experiment_example --preset comprehensive
 ```
 
 - Write outputs to a custom directory if you do not want to use the default output path:
@@ -46,14 +46,14 @@ poetry run python -m rbeesec.run_experiment_example --preset comprehensive
 Use a real writable directory here, not the literal placeholder text. From the repo root, `./output` is a safe example:
 
 ```bash
-poetry run python -m rbeesec.run_experiment_example \
+poetry run python -m ashet.run_experiment_example \
 	--output-dir ./output
 ```
 
 - Generate plots in the same run:
 
 ```bash
-poetry run python -m rbeesec.run_experiment_example \
+poetry run python -m ashet.run_experiment_example \
 	--preset comprehensive \
 	--plot-results
 ```
@@ -61,20 +61,20 @@ poetry run python -m rbeesec.run_experiment_example \
 - Skip automatic plot generation if you only want the CSV outputs:
 
 ```bash
-poetry run python -m rbeesec.run_experiment_example --no-plot-results
+poetry run python -m ashet.run_experiment_example --no-plot-results
 ```
 
 - Or generate plots later from the saved CSV files:
 
 ```bash
-poetry run python -m rbeesec.plot_results --results-dir ./output
+poetry run python -m ashet.plot_results --results-dir ./output
 ```
 
 What gets written to the output directory:
 - `*_results.csv`: per-fold or per-repeat benchmark results.
 - `*_history.csv`: per-iteration search traces for each method.
 - `*_summary.csv`: aggregated mean and standard deviation summaries.
-- `adaptive_global_p0_ablation_results.csv`: adaptive-RBEESEC ablation sweep results over initial global-search probability.
+- `adaptive_global_p0_ablation_results.csv`: adaptive-ASHET ablation sweep results over initial global-search probability.
 - `adaptive_global_p0_ablation_history.csv`: per-iteration traces for the ablation sweep.
 - `experiment.log`: run log with methods and benchmark settings.
 - `experiment_manifest.json`: machine-readable run configuration.
@@ -86,7 +86,7 @@ Experiment presets and logging:
 - `comprehensive` expands the search budget and uses all available methods by default.
 - `dehb` support is implemented in the runner, but DEHB is not installed by default via Poetry because of upstream NumPy compatibility constraints.
 - To use `dehb`, install it manually in a compatible environment, then include `--methods ... dehb`.
-- The bare `python -m rbeesec.run_experiment_example` command now defaults to `comprehensive` and writes plots unless you pass `--no-plot-results`.
+- The bare `python -m ashet.run_experiment_example` command now defaults to `comprehensive` and writes plots unless you pass `--no-plot-results`.
 - Each run now writes `experiment.log` and `experiment_manifest.json` into the output directory so the exact methods and parameters are stored with the CSV outputs.
 - You can choose datasets with `--datasets`; the default is the full 12-dataset set:
 	`balance_scale banknote_authentication blood_transfusion climate contraceptive_method electricity_grid_stability letter_recognition magic_gamma_telescope seeds spambase wall_following_robot wholesale_customers`.
@@ -94,25 +94,25 @@ Experiment presets and logging:
 Example comprehensive run:
 
 ```bash
-python -m rbeesec.run_experiment_example --preset comprehensive
+python -m ashet.run_experiment_example --preset comprehensive
 ```
 
 To generate plots automatically at the end of the run:
 
 ```bash
-python -m rbeesec.run_experiment_example --preset comprehensive --plot-results
+python -m ashet.run_experiment_example --preset comprehensive --plot-results
 ```
 
 To disable plotting for a specific run:
 
 ```bash
-python -m rbeesec.run_experiment_example --no-plot-results
+python -m ashet.run_experiment_example --no-plot-results
 ```
 
 You can still override any individual parameter on top of the preset, for example:
 
 ```bash
-python -m rbeesec.run_experiment_example \
+python -m ashet.run_experiment_example \
 	--preset comprehensive \
 	--plot-results \
 	--svc-n-iter 150 \
@@ -134,15 +134,15 @@ Plotting experiment results:
 - If you used the example script's default output directory, you can generate plots directly with:
 
 ```bash
-python -m rbeesec.plot_results
+python -m ashet.plot_results
 ```
 
 - Or point explicitly to a results directory with:
 
 ```bash
-python -m rbeesec.plot_results \
-	--results-dir /home/mehdi/OneDrive/Documents/RBEESEC/output \
-	--output-dir /home/mehdi/OneDrive/Documents/RBEESEC/output/plots
+python -m ashet.plot_results \
+	--results-dir /home/mehdi/OneDrive/Documents/ASHET/output \
+	--output-dir /home/mehdi/OneDrive/Documents/ASHET/output/plots
 ```
 
 This creates:

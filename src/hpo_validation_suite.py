@@ -161,7 +161,7 @@ def run_random_search(
     return SearchResult(best_config=best_config, best_score=best_score, history=pd.DataFrame(rows))
 
 
-def run_adaptive_rbeesec(
+def run_adaptive_ashet(
     estimator_builder: Callable[[Dict[str, Any], int], Any],
     space: SearchSpace,
     X,
@@ -531,7 +531,7 @@ def run_search_method(
     run_name: Optional[str] = None,
     adaptive_p0_global: Optional[float] = None,
 ) -> SearchResult:
-    if method == 'adaptive_rbeesec':
+    if method == 'adaptive_ashet':
         p0 = None
         if adaptive_p0_global is not None:
             remaining = max(0.0, 1.0 - float(adaptive_p0_global))
@@ -541,7 +541,7 @@ def run_search_method(
                 'R': remaining / 3.0,
                 'C': remaining / 3.0,
             }
-        return run_adaptive_rbeesec(
+        return run_adaptive_ashet(
             estimator_builder,
             space,
             X,

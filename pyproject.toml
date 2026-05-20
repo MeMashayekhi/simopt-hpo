@@ -1,7 +1,7 @@
 [tool.poetry]
-name = "rbeesec"
+name = "ashet"
 version = "0.1.0"
-description = "rbeesec repository"
+description = "ashet repository"
 authors = ["Your Name mmashayekhi"]
 readme = "README.md"
 package-mode = false

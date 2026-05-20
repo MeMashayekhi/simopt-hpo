@@ -34,8 +34,8 @@ except ImportError:
 
 log = logging.getLogger(__name__)
 
-ALL_METHODS = ['adaptive_rbeesec', 'random_search', 'optuna_tpe', 'smac3', 'bohb', 'dehb']
-COMPREHENSIVE_METHODS = ['adaptive_rbeesec', 'random_search', 'optuna_tpe', 'smac3', 'bohb']
+ALL_METHODS = ['adaptive_ashet', 'random_search', 'optuna_tpe', 'smac3', 'bohb', 'dehb']
+COMPREHENSIVE_METHODS = ['adaptive_ashet', 'random_search', 'optuna_tpe', 'smac3', 'bohb']
 if sys.version_info < (3, 13):
     COMPREHENSIVE_METHODS.append('dehb')
 
@@ -65,7 +65,7 @@ TABULAR_DATASETS: tuple[DatasetSpec, ...] = (
 ALL_DATASET_LABELS = [d.label for d in TABULAR_DATASETS]
 PROFILE_DEFAULTS = {
     'standard': {
-        'methods': ['adaptive_rbeesec', 'random_search'],
+        'methods': ['adaptive_ashet', 'random_search'],
         'datasets': ALL_DATASET_LABELS,
         'svc_outer_splits': 5,
         'svc_inner_splits': 3,
@@ -128,7 +128,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     defaults = PROFILE_DEFAULTS[preset_args.preset]
 
     parser = argparse.ArgumentParser(
-        description='Run HPO comparison experiments (rbeesec vs baselines).',
+        description='Run HPO comparison experiments (ashet vs baselines).',
     )
     parser.add_argument(
         '--preset',
@@ -202,13 +202,13 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         '--run-global-ablation',
         dest='run_global_ablation',
         action='store_true',
-        help='Run adaptive_rbeesec ablation over different initial global-search probabilities.',
+        help='Run adaptive_ashet ablation over different initial global-search probabilities.',
     )
     parser.add_argument(
         '--no-run-global-ablation',
         dest='run_global_ablation',
         action='store_false',
-        help='Skip adaptive_rbeesec global-search ablation.',
+        help='Skip adaptive_ashet global-search ablation.',
     )
     parser.set_defaults(run_global_ablation=True)
     parser.add_argument(
@@ -216,7 +216,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         nargs='+',
         type=float,
         default=[0.20, 0.35, 0.50, 0.65, 0.80],
-        help='Initial global-search probabilities for adaptive_rbeesec ablation.',
+        help='Initial global-search probabilities for adaptive_ashet ablation.',
     )
     parser.add_argument(
         '--ablation-model',
@@ -529,7 +529,7 @@ def main(
                         y=y,
                         estimator_builder=svc_builder,
                         space=SVC_SPACE,
-                        methods=['adaptive_rbeesec'],
+                        methods=['adaptive_ashet'],
                         outer_splits=svc_outer_splits,
                         inner_splits=svc_inner_splits,
                         n_iter=svc_n_iter,
@@ -546,7 +546,7 @@ def main(
                         y=y,
                         estimator_builder=mlp_builder,
                         space=MLP_SPACE,
-                        methods=['adaptive_rbeesec'],
+                        methods=['adaptive_ashet'],
                         n_repeats=mlp_n_repeats,
                         test_size=mlp_test_size,
                         inner_splits=mlp_inner_splits,

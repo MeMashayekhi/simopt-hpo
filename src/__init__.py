@@ -1,4 +1,4 @@
-"""rbeesec package
+"""ashet package
 
 Minimal package file so the project can be installed by Poetry.
 """
@@ -9,4 +9,4 @@ __version__ = "0.1.0"
 
 def hello() -> str:
     """Return a short greeting for sanity checks."""
-    return "rbeesec: hello"
+    return "ashet: hello"
