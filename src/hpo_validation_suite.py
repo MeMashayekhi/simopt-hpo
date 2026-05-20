@@ -10,7 +10,10 @@ import pandas as pd
 from sklearn.metrics import accuracy_score, balanced_accuracy_score
 from sklearn.model_selection import StratifiedKFold, StratifiedShuffleSplit
 
-from .config import CategoricalParam, FloatParam, IntParam, SearchSpace
+try:
+    from .config import CategoricalParam, FloatParam, IntParam, SearchSpace
+except ImportError:
+    from config import CategoricalParam, FloatParam, IntParam, SearchSpace
 
 
 def _to_builtin(x):
@@ -283,6 +286,295 @@ def run_optuna_tpe(
     return SearchResult(best_config=study.best_params, best_score=float(study.best_value), history=pd.DataFrame(rows))
 
 
+def _search_space_to_configspace(space: SearchSpace, seed: int):
+    import ConfigSpace as CS
+    import ConfigSpace.hyperparameters as CSH
+
+    cs = CS.ConfigurationSpace(seed=seed)
+    for name, spec in space.items():
+        if isinstance(spec, FloatParam):
+            hp = CSH.UniformFloatHyperparameter(name, lower=float(spec.low), upper=float(spec.high), log=bool(spec.log))
+        elif isinstance(spec, IntParam):
+            hp = CSH.UniformIntegerHyperparameter(name, lower=int(spec.low), upper=int(spec.high), log=False)
+        elif isinstance(spec, CategoricalParam):
+            hp = CSH.CategoricalHyperparameter(name, choices=list(spec.choices))
+        else:
+            raise ValueError(f'Unsupported hyperparameter spec for {name}: {type(spec)}')
+        cs.add_hyperparameter(hp)
+    return cs
+
+
+def run_smac3(
+    estimator_builder: Callable[[Dict[str, Any], int], Any],
+    space: SearchSpace,
+    X,
+    y,
+    n_iter: int = 40,
+    inner_splits: int = 3,
+    inner_repeats: int = 1,
+    seed: int = 0,
+    metric: str = 'accuracy',
+) -> SearchResult:
+    try:
+        from smac import HyperparameterOptimizationFacade, Scenario
+    except ImportError:
+        from smac.facade.hyperparameter_optimization_facade import HyperparameterOptimizationFacade
+        from smac.scenario.scenario import Scenario
+
+    cs = _search_space_to_configspace(space, seed=seed)
+    rows = []
+    best_score = -np.inf
+
+    def objective(config, seed: int = 0):
+        nonlocal best_score
+        cfg = {k: _to_builtin(v) for k, v in config.items()}
+        mean_score, std_score, _ = crossval_score(
+            estimator_builder,
+            cfg,
+            X,
+            y,
+            n_splits=inner_splits,
+            repeats=inner_repeats,
+            base_seed=seed,
+            metric=metric,
+        )
+        best_score = max(best_score, mean_score)
+        rows.append({
+            'iter': len(rows) + 1,
+            'action': 'SMAC3',
+            'score_mean': mean_score,
+            'score_std': std_score,
+            'best_so_far': best_score,
+            'config': json.dumps(cfg),
+        })
+        return -mean_score
+
+    scenario = Scenario(cs, deterministic=False, n_trials=n_iter, seed=seed)
+    fac = HyperparameterOptimizationFacade(scenario, objective, overwrite=True)
+    incumbent = fac.optimize()
+    best_config = {k: _to_builtin(v) for k, v in incumbent.items()}
+    return SearchResult(best_config=best_config, best_score=best_score, history=pd.DataFrame(rows))
+
+
+def run_bohb(
+    estimator_builder: Callable[[Dict[str, Any], int], Any],
+    space: SearchSpace,
+    X,
+    y,
+    n_iter: int = 40,
+    inner_splits: int = 3,
+    inner_repeats: int = 1,
+    seed: int = 0,
+    metric: str = 'accuracy',
+) -> SearchResult:
+    try:
+        from smac import MultiFidelityFacade, Scenario
+    except ImportError:
+        from smac.facade.multi_fidelity_facade import MultiFidelityFacade
+        from smac.scenario.scenario import Scenario
+
+    cs = _search_space_to_configspace(space, seed=seed)
+    rows = []
+    best_score = -np.inf
+    max_budget = max(1, int(inner_repeats))
+
+    def objective(config, seed: int = 0, budget: float | None = None):
+        nonlocal best_score
+        cfg = {k: _to_builtin(v) for k, v in config.items()}
+        repeats = max(1, int(round(budget))) if budget is not None else max_budget
+        mean_score, std_score, _ = crossval_score(
+            estimator_builder,
+            cfg,
+            X,
+            y,
+            n_splits=inner_splits,
+            repeats=repeats,
+            base_seed=seed,
+            metric=metric,
+        )
+        best_score = max(best_score, mean_score)
+        rows.append({
+            'iter': len(rows) + 1,
+            'action': 'BOHB',
+            'score_mean': mean_score,
+            'score_std': std_score,
+            'best_so_far': best_score,
+            'budget': float(budget) if budget is not None else np.nan,
+            'config': json.dumps(cfg),
+        })
+        return -mean_score
+
+    scenario = Scenario(
+        cs,
+        deterministic=False,
+        n_trials=n_iter,
+        seed=seed,
+        min_budget=1,
+        max_budget=max_budget,
+    )
+    fac = MultiFidelityFacade(scenario, objective, overwrite=True)
+    incumbent = fac.optimize()
+    best_config = {k: _to_builtin(v) for k, v in incumbent.items()}
+    return SearchResult(best_config=best_config, best_score=best_score, history=pd.DataFrame(rows))
+
+
+def run_dehb(
+    estimator_builder: Callable[[Dict[str, Any], int], Any],
+    space: SearchSpace,
+    X,
+    y,
+    n_iter: int = 40,
+    inner_splits: int = 3,
+    inner_repeats: int = 1,
+    seed: int = 0,
+    metric: str = 'accuracy',
+) -> SearchResult:
+    import shutil
+    import tempfile
+
+    from dehb import DEHB
+
+    cs = _search_space_to_configspace(space, seed=seed)
+    rows = []
+    best_score = -np.inf
+    best_config = None
+    max_budget = max(1, int(inner_repeats))
+
+    def objective(config, budget=None):
+        nonlocal best_score, best_config
+        cfg = {k: _to_builtin(v) for k, v in config.items()}
+        repeats = max(1, int(round(budget))) if budget is not None else max_budget
+        mean_score, std_score, _ = crossval_score(
+            estimator_builder,
+            cfg,
+            X,
+            y,
+            n_splits=inner_splits,
+            repeats=repeats,
+            base_seed=seed + len(rows),
+            metric=metric,
+        )
+        if mean_score > best_score:
+            best_score = mean_score
+            best_config = cfg
+        rows.append({
+            'iter': len(rows) + 1,
+            'action': 'DEHB',
+            'score_mean': mean_score,
+            'score_std': std_score,
+            'best_so_far': best_score,
+            'budget': float(budget) if budget is not None else np.nan,
+            'config': json.dumps(cfg),
+        })
+        # DEHB minimizes fitness.
+        return {'fitness': -mean_score, 'cost': 1.0, 'info': {'std_score': std_score}}
+
+    output_path = tempfile.mkdtemp(prefix='dehb_')
+    dehb = DEHB(
+        f=objective,
+        cs=cs,
+        min_fidelity=1,
+        max_fidelity=max_budget,
+        n_workers=1,
+        output_path=output_path,
+        seed=seed,
+    )
+    try:
+        dehb.run(fevals=n_iter, verbose=False)
+    finally:
+        shutil.rmtree(output_path, ignore_errors=True)
+    if best_config is None:
+        raise RuntimeError('DEHB did not evaluate any configuration.')
+    return SearchResult(best_config=best_config, best_score=best_score, history=pd.DataFrame(rows))
+
+
+def run_search_method(
+    method: str,
+    estimator_builder: Callable[[Dict[str, Any], int], Any],
+    space: SearchSpace,
+    X,
+    y,
+    n_iter: int,
+    inner_splits: int,
+    inner_repeats: int,
+    seed: int,
+    metric: str,
+) -> SearchResult:
+    if method == 'adaptive_rbeesec':
+        return run_adaptive_rbeesec(
+            estimator_builder,
+            space,
+            X,
+            y,
+            n_iter=n_iter,
+            inner_splits=inner_splits,
+            inner_repeats=inner_repeats,
+            seed=seed,
+            metric=metric,
+        )
+    if method == 'random_search':
+        return run_random_search(
+            estimator_builder,
+            space,
+            X,
+            y,
+            n_iter=n_iter,
+            inner_splits=inner_splits,
+            inner_repeats=inner_repeats,
+            seed=seed,
+            metric=metric,
+        )
+    if method == 'optuna_tpe':
+        return run_optuna_tpe(
+            estimator_builder,
+            space,
+            X,
+            y,
+            n_iter=n_iter,
+            inner_splits=inner_splits,
+            inner_repeats=inner_repeats,
+            seed=seed,
+            metric=metric,
+        )
+    if method == 'smac3':
+        return run_smac3(
+            estimator_builder,
+            space,
+            X,
+            y,
+            n_iter=n_iter,
+            inner_splits=inner_splits,
+            inner_repeats=inner_repeats,
+            seed=seed,
+            metric=metric,
+        )
+    if method == 'bohb':
+        return run_bohb(
+            estimator_builder,
+            space,
+            X,
+            y,
+            n_iter=n_iter,
+            inner_splits=inner_splits,
+            inner_repeats=inner_repeats,
+            seed=seed,
+            metric=metric,
+        )
+    if method == 'dehb':
+        return run_dehb(
+            estimator_builder,
+            space,
+            X,
+            y,
+            n_iter=n_iter,
+            inner_splits=inner_splits,
+            inner_repeats=inner_repeats,
+            seed=seed,
+            metric=metric,
+        )
+    raise ValueError(f'Unknown method: {method}')
+
+
 def nested_cv_benchmark(
     X,
     y,
@@ -303,14 +595,18 @@ def nested_cv_benchmark(
     for fold_id, (tr, te) in enumerate(outer.split(X, y), start=1):
         Xtr, Xte, ytr, yte = X[tr], X[te], y[tr], y[te]
         for method in methods:
-            if method == 'adaptive_rbeesec':
-                res = run_adaptive_rbeesec(estimator_builder, space, Xtr, ytr, n_iter=n_iter, inner_splits=inner_splits, inner_repeats=inner_repeats, seed=seed + fold_id, metric=metric)
-            elif method == 'random_search':
-                res = run_random_search(estimator_builder, space, Xtr, ytr, n_iter=n_iter, inner_splits=inner_splits, inner_repeats=inner_repeats, seed=seed + fold_id, metric=metric)
-            elif method == 'optuna_tpe':
-                res = run_optuna_tpe(estimator_builder, space, Xtr, ytr, n_iter=n_iter, inner_splits=inner_splits, inner_repeats=inner_repeats, seed=seed + fold_id, metric=metric)
-            else:
-                continue
+            res = run_search_method(
+                method=method,
+                estimator_builder=estimator_builder,
+                space=space,
+                X=Xtr,
+                y=ytr,
+                n_iter=n_iter,
+                inner_splits=inner_splits,
+                inner_repeats=inner_repeats,
+                seed=seed + fold_id,
+                metric=metric,
+            )
             est = estimator_builder(res.best_config, seed + 9000 + fold_id)
             est.fit(Xtr, ytr)
             pred = est.predict(Xte)
@@ -354,14 +650,18 @@ def repeated_holdout_benchmark(
     for rep, (tr, te) in enumerate(splitter.split(X, y), start=1):
         Xtr, Xte, ytr, yte = X[tr], X[te], y[tr], y[te]
         for method in methods:
-            if method == 'adaptive_rbeesec':
-                res = run_adaptive_rbeesec(estimator_builder, space, Xtr, ytr, n_iter=n_iter, inner_splits=inner_splits, inner_repeats=inner_repeats, seed=seed + rep, metric=metric)
-            elif method == 'random_search':
-                res = run_random_search(estimator_builder, space, Xtr, ytr, n_iter=n_iter, inner_splits=inner_splits, inner_repeats=inner_repeats, seed=seed + rep, metric=metric)
-            elif method == 'optuna_tpe':
-                res = run_optuna_tpe(estimator_builder, space, Xtr, ytr, n_iter=n_iter, inner_splits=inner_splits, inner_repeats=inner_repeats, seed=seed + rep, metric=metric)
-            else:
-                continue
+            res = run_search_method(
+                method=method,
+                estimator_builder=estimator_builder,
+                space=space,
+                X=Xtr,
+                y=ytr,
+                n_iter=n_iter,
+                inner_splits=inner_splits,
+                inner_repeats=inner_repeats,
+                seed=seed + rep,
+                metric=metric,
+            )
             est = estimator_builder(res.best_config, seed + 11000 + rep)
             est.fit(Xtr, ytr)
             pred = est.predict(Xte)
@@ -432,4 +732,7 @@ def mlp_builder(config: Dict[str, Any], seed: int):
 
 
 # SVC_SPACE and MLP_SPACE are defined in config.py — import from there.
-from .config import MLP_SPACE as MLP_SPACE, SVC_SPACE as SVC_SPACE  # noqa: E402, F401 (re-export)
+try:
+    from .config import MLP_SPACE as MLP_SPACE, SVC_SPACE as SVC_SPACE  # noqa: E402, F401 (re-export)
+except ImportError:
+    from config import MLP_SPACE as MLP_SPACE, SVC_SPACE as SVC_SPACE  # noqa: E402, F401 (re-export)

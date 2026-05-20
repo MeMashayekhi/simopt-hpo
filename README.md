@@ -7,7 +7,8 @@ Included:
 - Nested cross-validation for small/medium tabular tasks.
 - Repeated stratified holdout for heavier models.
 - Built-in examples for SVC and MLPClassifier.
-- Optional Optuna TPE baseline if `optuna` is installed.
+- Baselines: Random Search, Optuna TPE, SMAC3, BOHB, and DEHB.
+- Automated loading of all 12 tabular datasets listed in the manuscript methodology.
 
 Main functions:
 - `nested_cv_benchmark(...)`
@@ -15,6 +16,9 @@ Main functions:
 - `run_adaptive_rbeesec(...)`
 - `run_random_search(...)`
 - `run_optuna_tpe(...)`
+- `run_smac3(...)`
+- `run_bohb(...)`
+- `run_dehb(...)`
 
 How to run the example:
 - Install dependencies from the repository root:
@@ -29,9 +33,9 @@ poetry install
 poetry run python -m rbeesec.run_experiment_example
 ```
 
-This default run now uses the `comprehensive` preset and generates plots automatically.
+This default run now uses the `comprehensive` preset, evaluates all 12 datasets, and generates plots automatically.
 
-- Run the more thorough comparison with all three methods:
+- Run the more thorough comparison with all methods:
 
 ```bash
 poetry run python -m rbeesec.run_experiment_example --preset comprehensive
@@ -77,9 +81,11 @@ What gets written to the output directory:
 Experiment presets and logging:
 - The example runner supports `--preset standard` and `--preset comprehensive`.
 - `standard` keeps the smaller demo budget.
-- `comprehensive` expands the search budget and uses all three methods: `adaptive_rbeesec`, `random_search`, and `optuna_tpe`.
+- `comprehensive` expands the search budget and uses all methods: `adaptive_rbeesec`, `random_search`, `optuna_tpe`, `smac3`, `bohb`, and `dehb`.
 - The bare `python -m rbeesec.run_experiment_example` command now defaults to `comprehensive` and writes plots unless you pass `--no-plot-results`.
 - Each run now writes `experiment.log` and `experiment_manifest.json` into the output directory so the exact methods and parameters are stored with the CSV outputs.
+- You can choose datasets with `--datasets`; the default is the full 12-dataset set:
+	`balance_scale banknote_authentication blood_transfusion climate contraceptive_method electricity_grid_stability letter_recognition magic_gamma_telescope seeds spambase wall_following_robot wholesale_customers`.
 
 Example comprehensive run:
 
@@ -143,7 +149,7 @@ Useful flags:
 - `--format png` to change the output file extension if needed
 
 Suggested next extension points:
-- Add adapters for SMAC3, BOHB, and DEHB if those packages are in your environment.
+- Replace the current OpenML-only dataset loading with a local cached copy for fully offline reproducibility.
 - Replace the example spaces with your paper's exact search spaces.
-- Replace sklearn demo datasets with your UCI/OpenML/HPOBench/YAHPO pipelines.
+- Add HPOBench and YAHPO Gym benchmark drivers for the manuscript's benchmark section.
 

@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 
 
-DEFAULT_EXAMPLE_RESULTS_DIR = Path('/home/mehdi/OneDrive/Documents/RBEESEC/output')
+DEFAULT_EXAMPLE_RESULTS_DIR = Path(__file__).resolve().parents[1] / 'output'
 
 
 def _parse_args() -> argparse.Namespace:

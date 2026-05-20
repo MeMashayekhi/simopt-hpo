@@ -3,25 +3,67 @@ import argparse
 import json
 import logging
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
-from sklearn.datasets import load_breast_cancer, load_wine
-from rbeesec.config import MLP_SPACE, SVC_SPACE
-from rbeesec.hpo_validation_suite import (
-    nested_cv_benchmark,
-    repeated_holdout_benchmark,
-    summarize_results,
-    svc_builder,
-    mlp_builder,
-)
-from rbeesec.plot_results import generate_plots
+import numpy as np
+import pandas as pd
+from sklearn.datasets import fetch_openml
+from sklearn.preprocessing import LabelEncoder
+
+try:
+    from .config import MLP_SPACE, SVC_SPACE
+    from .hpo_validation_suite import (
+        nested_cv_benchmark,
+        repeated_holdout_benchmark,
+        summarize_results,
+        svc_builder,
+        mlp_builder,
+    )
+    from .plot_results import generate_plots
+except ImportError:
+    from config import MLP_SPACE, SVC_SPACE
+    from hpo_validation_suite import (
+        nested_cv_benchmark,
+        repeated_holdout_benchmark,
+        summarize_results,
+        svc_builder,
+        mlp_builder,
+    )
+    from plot_results import generate_plots
 
 log = logging.getLogger(__name__)
 
-ALL_METHODS = ['adaptive_rbeesec', 'random_search', 'optuna_tpe']
+ALL_METHODS = ['adaptive_rbeesec', 'random_search', 'optuna_tpe', 'smac3', 'bohb', 'dehb']
+
+
+@dataclass(frozen=True)
+class DatasetSpec:
+    label: str
+    openml_ids: tuple[int, ...]
+    aliases: tuple[str, ...]
+
+
+TABULAR_DATASETS: tuple[DatasetSpec, ...] = (
+    DatasetSpec('balance_scale', (11,), ('balance-scale',)),
+    DatasetSpec('banknote_authentication', (1462,), ('banknote-authentication', 'banknote')),
+    DatasetSpec('blood_transfusion', (1464,), ('blood-transfusion-service-center',)),
+    DatasetSpec('climate', (1467,), ('climate-model-simulation-crashes', 'climate-model-crashes')),
+    DatasetSpec('contraceptive_method', (23,), ('contraceptive-method-choice', 'cmc')),
+    DatasetSpec('electricity_grid_stability', (151,), ('electricity', 'electricity-grid-stability')),
+    DatasetSpec('letter_recognition', (6,), ('letter', 'letter-recognition')),
+    DatasetSpec('magic_gamma_telescope', (1120,), ('MagicTelescope', 'magic04')),
+    DatasetSpec('seeds', (1499,), ('seeds',)),
+    DatasetSpec('spambase', (44,), ('spambase',)),
+    DatasetSpec('wall_following_robot', (1497,), ('wall-robot-navigation', 'wall-following-robot-navigation')),
+    DatasetSpec('wholesale_customers', (1511,), ('wholesale-customers',)),
+)
+
+ALL_DATASET_LABELS = [d.label for d in TABULAR_DATASETS]
 PROFILE_DEFAULTS = {
     'standard': {
         'methods': ['adaptive_rbeesec', 'random_search'],
+        'datasets': ALL_DATASET_LABELS,
         'svc_outer_splits': 5,
         'svc_inner_splits': 3,
         'svc_n_iter': 30,
@@ -37,7 +79,8 @@ PROFILE_DEFAULTS = {
         'mlp_metric': 'accuracy',
     },
     'comprehensive': {
-        'methods': ['adaptive_rbeesec', 'random_search', 'optuna_tpe'],
+        'methods': ['adaptive_rbeesec', 'random_search', 'optuna_tpe', 'smac3', 'bohb', 'dehb'],
+        'datasets': ALL_DATASET_LABELS,
         'svc_outer_splits': 10,
         'svc_inner_splits': 5,
         'svc_n_iter': 100,
@@ -53,6 +96,8 @@ PROFILE_DEFAULTS = {
         'mlp_metric': 'balanced_accuracy',
     },
 }
+
+DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parents[1] / 'output'
 
 
 def _setup_logging(level: str, log_file: Path | None = None) -> None:
@@ -96,9 +141,16 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=f"HPO methods to compare (default for preset '{preset_args.preset}': {' '.join(defaults['methods'])})",
     )
     parser.add_argument(
+        '--datasets',
+        nargs='+',
+        default=defaults['datasets'],
+        choices=ALL_DATASET_LABELS,
+        help='Datasets to evaluate. Defaults to all 12 datasets listed in the manuscript methodology.',
+    )
+    parser.add_argument(
         '--output-dir',
         type=Path,
-        default=Path('/home/mehdi/OneDrive/Documents/RBEESEC/output'),
+        default=DEFAULT_OUTPUT_DIR,
         help='Directory where CSV result files are written.',
     )
     parser.add_argument(
@@ -168,19 +220,100 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def _ensure_optional_dependencies(methods: list[str]) -> None:
+    missing = []
+
     if 'optuna_tpe' in methods:
         try:
             import optuna  # noqa: F401
-        except ModuleNotFoundError as exc:
-            raise ModuleNotFoundError(
-                'optuna_tpe was requested but Optuna is not installed. Run `poetry install` to install the locked dependencies.'
-            ) from exc
+        except ModuleNotFoundError:
+            missing.append('optuna (required by optuna_tpe)')
+
+    if any(m in methods for m in ('smac3', 'bohb')):
+        try:
+            import smac  # noqa: F401
+            import ConfigSpace  # noqa: F401
+        except ModuleNotFoundError:
+            missing.append('smac and ConfigSpace (required by smac3/bohb)')
+
+    if 'dehb' in methods:
+        try:
+            import dehb  # noqa: F401
+            import ConfigSpace  # noqa: F401
+        except ModuleNotFoundError:
+            missing.append('dehb and ConfigSpace (required by dehb)')
+
+    if missing:
+        joined = '; '.join(missing)
+        raise ModuleNotFoundError(
+            f'Missing optional optimizer dependencies: {joined}. Install project dependencies via poetry install.'
+        )
+
+
+def _coerce_openml_target(y: pd.Series | np.ndarray) -> np.ndarray:
+    if isinstance(y, pd.DataFrame):
+        if y.shape[1] != 1:
+            raise ValueError(f'Expected a single target column, found {y.shape[1]} columns.')
+        y = y.iloc[:, 0]
+    if isinstance(y, pd.Series):
+        y = y.to_numpy()
+    if y.dtype.kind in {'O', 'U', 'S'}:
+        return LabelEncoder().fit_transform(y.astype(str))
+    return LabelEncoder().fit_transform(y)
+
+
+def _to_numeric_matrix(X: pd.DataFrame | np.ndarray) -> np.ndarray:
+    if isinstance(X, np.ndarray):
+        return X.astype(float)
+    numeric = X.select_dtypes(include=['number']).copy()
+    non_numeric = X.select_dtypes(exclude=['number'])
+    if not non_numeric.empty:
+        dummies = pd.get_dummies(non_numeric.astype('category'), dummy_na=True)
+        numeric = pd.concat([numeric, dummies], axis=1)
+    numeric = numeric.replace([np.inf, -np.inf], np.nan)
+    numeric = numeric.fillna(numeric.median(numeric_only=True))
+    return numeric.to_numpy(dtype=float)
+
+
+def _fetch_dataset(spec: DatasetSpec) -> tuple[np.ndarray, np.ndarray]:
+    errors: list[str] = []
+
+    for data_id in spec.openml_ids:
+        try:
+            bunch = fetch_openml(data_id=data_id, as_frame=True)
+            X = _to_numeric_matrix(bunch.data)
+            y = _coerce_openml_target(bunch.target)
+            return X, y
+        except Exception as exc:  # pragma: no cover - network/data-source dependent
+            errors.append(f'data_id={data_id}: {exc}')
+
+    for alias in spec.aliases:
+        try:
+            bunch = fetch_openml(name=alias, version='active', as_frame=True)
+            X = _to_numeric_matrix(bunch.data)
+            y = _coerce_openml_target(bunch.target)
+            return X, y
+        except Exception as exc:  # pragma: no cover - network/data-source dependent
+            errors.append(f'name={alias}: {exc}')
+
+    details = '; '.join(errors) if errors else 'unknown error'
+    raise RuntimeError(f'Failed to load dataset {spec.label} from OpenML. Attempts: {details}')
+
+
+def _load_requested_datasets(dataset_labels: list[str]) -> list[tuple[str, np.ndarray, np.ndarray]]:
+    by_label = {spec.label: spec for spec in TABULAR_DATASETS}
+    loaded = []
+    for label in dataset_labels:
+        spec = by_label[label]
+        X, y = _fetch_dataset(spec)
+        loaded.append((label, X, y))
+    return loaded
 
 
 def _write_manifest(output_dir: Path, args: argparse.Namespace, log_file: Path) -> Path:
     manifest = {
         'preset': args.preset,
         'methods': args.methods,
+        'datasets': args.datasets,
         'output_dir': str(output_dir.resolve()),
         'log_file': str(log_file.resolve()),
         'log_level': args.log_level,
@@ -215,6 +348,7 @@ def _write_manifest(output_dir: Path, args: argparse.Namespace, log_file: Path) 
 
 
 def main(
+    datasets: list[str],
     methods: list[str],
     output_dir: Path,
     svc_outer_splits: int,
@@ -237,64 +371,85 @@ def main(
     plot_format: str = 'png',
 ) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
+    loaded_datasets = _load_requested_datasets(datasets)
 
-    # --- Experiment 1: SVC with nested CV on breast cancer ---
-    log.info(f"Loading breast_cancer dataset")
-    X, y = load_breast_cancer(return_X_y=True)
-    log.info(f"Starting nested-CV benchmark: SVC | methods={methods} | outer_splits={svc_outer_splits} | n_iter={svc_n_iter} | seed={svc_seed}")
-    results, history = nested_cv_benchmark(
-        X=X,
-        y=y,
-        estimator_builder=svc_builder,
-        space=SVC_SPACE,
-        methods=methods,
-        outer_splits=svc_outer_splits,
-        inner_splits=svc_inner_splits,
-        n_iter=svc_n_iter,
-        inner_repeats=svc_inner_repeats,
-        seed=svc_seed,
-        metric=svc_metric,
-        label='breast_cancer_svc',
-    )
-    log.info(f"Nested-CV benchmark complete. Rows in results: {len(results)}")
+    # --- Experiment 1: SVC with nested CV on all requested datasets ---
+    svc_results_frames = []
+    svc_history_frames = []
+    for dataset_index, (dataset_label, X, y) in enumerate(loaded_datasets, start=1):
+        fold_seed = svc_seed + 100 * dataset_index
+        log.info(
+            f"Starting nested-CV benchmark: dataset={dataset_label} | model=SVC | methods={methods} | "
+            f"outer_splits={svc_outer_splits} | n_iter={svc_n_iter} | seed={fold_seed}"
+        )
+        results, history = nested_cv_benchmark(
+            X=X,
+            y=y,
+            estimator_builder=svc_builder,
+            space=SVC_SPACE,
+            methods=methods,
+            outer_splits=svc_outer_splits,
+            inner_splits=svc_inner_splits,
+            n_iter=svc_n_iter,
+            inner_repeats=svc_inner_repeats,
+            seed=fold_seed,
+            metric=svc_metric,
+            label=dataset_label,
+        )
+        svc_results_frames.append(results)
+        svc_history_frames.append(history)
+        log.info(f"Nested-CV benchmark complete for {dataset_label}. Rows in results: {len(results)}")
+
+    svc_results_all = pd.concat(svc_results_frames, ignore_index=True)
+    svc_history_all = pd.concat(svc_history_frames, ignore_index=True)
 
     svc_results_path = output_dir / 'svc_nested_results.csv'
     svc_history_path = output_dir / 'svc_nested_history.csv'
     svc_summary_path = output_dir / 'svc_nested_summary.csv'
-    results.to_csv(svc_results_path, index=False)
-    history.to_csv(svc_history_path, index=False)
-    summarize_results(results).to_csv(svc_summary_path, index=False)
+    svc_results_all.to_csv(svc_results_path, index=False)
+    svc_history_all.to_csv(svc_history_path, index=False)
+    summarize_results(svc_results_all).to_csv(svc_summary_path, index=False)
     log.info(f"SVC results written to {svc_results_path}")
     log.info(f"SVC history written to {svc_history_path}")
     log.info(f"SVC summary written to {svc_summary_path}")
 
-    # --- Experiment 2: MLP with repeated holdout on wine ---
-    log.info(f"Loading wine dataset")
-    X2, y2 = load_wine(return_X_y=True)
-    log.info(f"Starting repeated-holdout benchmark: MLP | methods={methods} | n_repeats={mlp_n_repeats} | n_iter={mlp_n_iter} | seed={mlp_seed}")
-    results2, history2 = repeated_holdout_benchmark(
-        X=X2,
-        y=y2,
-        estimator_builder=mlp_builder,
-        space=MLP_SPACE,
-        methods=methods,
-        n_repeats=mlp_n_repeats,
-        test_size=mlp_test_size,
-        inner_splits=mlp_inner_splits,
-        n_iter=mlp_n_iter,
-        inner_repeats=mlp_inner_repeats,
-        seed=mlp_seed,
-        metric=mlp_metric,
-        label='wine_mlp',
-    )
-    log.info(f"Repeated-holdout benchmark complete. Rows in results: {len(results2)}")
+    # --- Experiment 2: MLP with repeated holdout on all requested datasets ---
+    mlp_results_frames = []
+    mlp_history_frames = []
+    for dataset_index, (dataset_label, X, y) in enumerate(loaded_datasets, start=1):
+        rep_seed = mlp_seed + 100 * dataset_index
+        log.info(
+            f"Starting repeated-holdout benchmark: dataset={dataset_label} | model=MLP | methods={methods} | "
+            f"n_repeats={mlp_n_repeats} | n_iter={mlp_n_iter} | seed={rep_seed}"
+        )
+        results2, history2 = repeated_holdout_benchmark(
+            X=X,
+            y=y,
+            estimator_builder=mlp_builder,
+            space=MLP_SPACE,
+            methods=methods,
+            n_repeats=mlp_n_repeats,
+            test_size=mlp_test_size,
+            inner_splits=mlp_inner_splits,
+            n_iter=mlp_n_iter,
+            inner_repeats=mlp_inner_repeats,
+            seed=rep_seed,
+            metric=mlp_metric,
+            label=dataset_label,
+        )
+        mlp_results_frames.append(results2)
+        mlp_history_frames.append(history2)
+        log.info(f"Repeated-holdout benchmark complete for {dataset_label}. Rows in results: {len(results2)}")
+
+    mlp_results_all = pd.concat(mlp_results_frames, ignore_index=True)
+    mlp_history_all = pd.concat(mlp_history_frames, ignore_index=True)
 
     mlp_results_path = output_dir / 'mlp_holdout_results.csv'
     mlp_history_path = output_dir / 'mlp_holdout_history.csv'
     mlp_summary_path = output_dir / 'mlp_holdout_summary.csv'
-    results2.to_csv(mlp_results_path, index=False)
-    history2.to_csv(mlp_history_path, index=False)
-    summarize_results(results2).to_csv(mlp_summary_path, index=False)
+    mlp_results_all.to_csv(mlp_results_path, index=False)
+    mlp_history_all.to_csv(mlp_history_path, index=False)
+    summarize_results(mlp_results_all).to_csv(mlp_summary_path, index=False)
     log.info(f"MLP results written to {mlp_results_path}")
     log.info(f"MLP history written to {mlp_history_path}")
     log.info(f"MLP summary written to {mlp_summary_path}")
@@ -330,6 +485,7 @@ if __name__ == '__main__':
     log.info(f"Experiment manifest written to {manifest_path}")
     log.info(f"Run log written to {log_file}")
     main(
+        datasets=args.datasets,
         methods=args.methods,
         output_dir=args.output_dir,
         svc_outer_splits=args.svc_outer_splits,
