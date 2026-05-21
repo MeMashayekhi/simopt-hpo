@@ -2,7 +2,9 @@
 import argparse
 import json
 import logging
+import os
 import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -117,6 +119,26 @@ def _setup_logging(level: str, log_file: Path | None = None) -> None:
     )
 
 
+def _resolve_log_file(output_dir: Path, log_file: Path | None) -> Path:
+    if log_file is None:
+        return output_dir / 'experiment.log'
+    if log_file.is_absolute():
+        return log_file
+    # Keep user-provided relative log files anchored in the output directory.
+    return output_dir / log_file
+
+
+def _compute_parallel_workers(
+    n_datasets: int,
+    parallel_datasets: bool,
+    parallel_cv: bool,
+) -> tuple[int, int]:
+    cpu_count = max(1, os.cpu_count() or 1)
+    dataset_workers = min(n_datasets, cpu_count) if parallel_datasets and n_datasets > 1 else 1
+    cv_workers = max(1, cpu_count // dataset_workers) if parallel_cv else 1
+    return dataset_workers, cv_workers
+
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     preset_parser = argparse.ArgumentParser(add_help=False)
     preset_parser.add_argument(
@@ -162,6 +184,32 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help='Optional path for a persistent run log (default: <output-dir>/experiment.log).',
     )
+    parser.add_argument(
+        '--parallel-datasets',
+        dest='parallel_datasets',
+        action='store_true',
+        help='Run different datasets concurrently (default: enabled).',
+    )
+    parser.add_argument(
+        '--no-parallel-datasets',
+        dest='parallel_datasets',
+        action='store_false',
+        help='Disable parallel execution across datasets.',
+    )
+    parser.set_defaults(parallel_datasets=True)
+    parser.add_argument(
+        '--parallel-cv',
+        dest='parallel_cv',
+        action='store_true',
+        help='Run cross-validation folds concurrently inside each evaluation (default: enabled).',
+    )
+    parser.add_argument(
+        '--no-parallel-cv',
+        dest='parallel_cv',
+        action='store_false',
+        help='Disable parallel execution of cross-validation folds.',
+    )
+    parser.set_defaults(parallel_cv=True)
     parser.add_argument(
         '--plot-results',
         dest='plot_results',
@@ -346,6 +394,10 @@ def _write_manifest(output_dir: Path, args: argparse.Namespace, log_file: Path) 
         'output_dir': str(output_dir.resolve()),
         'log_file': str(log_file.resolve()),
         'log_level': args.log_level,
+        'parallel': {
+            'datasets': args.parallel_datasets,
+            'cross_validation': args.parallel_cv,
+        },
         'plotting': {
             'enabled': args.plot_results,
             'output_dir': str((args.plot_output_dir or (output_dir / 'plots')).resolve()),
@@ -406,14 +458,26 @@ def main(
     run_global_ablation: bool = True,
     ablation_global_p0: list[float] | None = None,
     ablation_model: str = 'svc',
+    parallel_datasets: bool = True,
+    parallel_cv: bool = True,
 ) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     loaded_datasets = _load_requested_datasets(datasets)
+    dataset_workers, cv_workers = _compute_parallel_workers(
+        n_datasets=len(loaded_datasets),
+        parallel_datasets=parallel_datasets,
+        parallel_cv=parallel_cv,
+    )
+    log.info(
+        f'Parallel execution: datasets={parallel_datasets} (workers={dataset_workers}), '
+        f'cross_validation={parallel_cv} (workers={cv_workers})'
+    )
 
     # --- Experiment 1: SVC with nested CV on all requested datasets ---
     svc_results_frames = []
     svc_history_frames = []
-    for dataset_index, (dataset_label, X, y) in enumerate(loaded_datasets, start=1):
+
+    def _run_svc_for_dataset(dataset_index: int, dataset_label: str, X: np.ndarray, y: np.ndarray):
         fold_seed = svc_seed + 100 * dataset_index
         log.info(
             f"Starting nested-CV benchmark: dataset={dataset_label} | model=SVC | methods={methods} | "
@@ -433,10 +497,26 @@ def main(
             metric=svc_metric,
             label=dataset_label,
             output_dir=output_dir,
+            cv_workers=cv_workers,
         )
-        svc_results_frames.append(results)
-        svc_history_frames.append(history)
         log.info(f"Nested-CV benchmark complete for {dataset_label}. Rows in results: {len(results)}")
+        return dataset_label, results, history
+
+    if dataset_workers > 1:
+        with ThreadPoolExecutor(max_workers=dataset_workers) as executor:
+            futures = [
+                executor.submit(_run_svc_for_dataset, dataset_index, dataset_label, X, y)
+                for dataset_index, (dataset_label, X, y) in enumerate(loaded_datasets, start=1)
+            ]
+            for future in as_completed(futures):
+                _, results, history = future.result()
+                svc_results_frames.append(results)
+                svc_history_frames.append(history)
+    else:
+        for dataset_index, (dataset_label, X, y) in enumerate(loaded_datasets, start=1):
+            _, results, history = _run_svc_for_dataset(dataset_index, dataset_label, X, y)
+            svc_results_frames.append(results)
+            svc_history_frames.append(history)
 
     svc_results_all = pd.concat(svc_results_frames, ignore_index=True)
     svc_history_all = pd.concat(svc_history_frames, ignore_index=True)
@@ -454,7 +534,8 @@ def main(
     # --- Experiment 2: MLP with repeated holdout on all requested datasets ---
     mlp_results_frames = []
     mlp_history_frames = []
-    for dataset_index, (dataset_label, X, y) in enumerate(loaded_datasets, start=1):
+
+    def _run_mlp_for_dataset(dataset_index: int, dataset_label: str, X: np.ndarray, y: np.ndarray):
         rep_seed = mlp_seed + 100 * dataset_index
         log.info(
             f"Starting repeated-holdout benchmark: dataset={dataset_label} | model=MLP | methods={methods} | "
@@ -475,10 +556,26 @@ def main(
             metric=mlp_metric,
             label=dataset_label,
             output_dir=output_dir,
+            cv_workers=cv_workers,
         )
-        mlp_results_frames.append(results2)
-        mlp_history_frames.append(history2)
         log.info(f"Repeated-holdout benchmark complete for {dataset_label}. Rows in results: {len(results2)}")
+        return dataset_label, results2, history2
+
+    if dataset_workers > 1:
+        with ThreadPoolExecutor(max_workers=dataset_workers) as executor:
+            futures = [
+                executor.submit(_run_mlp_for_dataset, dataset_index, dataset_label, X, y)
+                for dataset_index, (dataset_label, X, y) in enumerate(loaded_datasets, start=1)
+            ]
+            for future in as_completed(futures):
+                _, results2, history2 = future.result()
+                mlp_results_frames.append(results2)
+                mlp_history_frames.append(history2)
+    else:
+        for dataset_index, (dataset_label, X, y) in enumerate(loaded_datasets, start=1):
+            _, results2, history2 = _run_mlp_for_dataset(dataset_index, dataset_label, X, y)
+            mlp_results_frames.append(results2)
+            mlp_history_frames.append(history2)
 
     mlp_results_all = pd.concat(mlp_results_frames, ignore_index=True)
     mlp_history_all = pd.concat(mlp_history_frames, ignore_index=True)
@@ -517,55 +614,79 @@ def main(
 
         ablation_results_frames = []
         ablation_history_frames = []
+
+        def _run_ablation_for_dataset(
+            global_p0: float,
+            dataset_index: int,
+            dataset_label: str,
+            X: np.ndarray,
+            y: np.ndarray,
+        ):
+            run_seed = (svc_seed if ablation_model == 'svc' else mlp_seed) + 1000 * dataset_index + int(global_p0 * 100)
+            if ablation_model == 'svc':
+                results_ab, history_ab = nested_cv_benchmark(
+                    X=X,
+                    y=y,
+                    estimator_builder=svc_builder,
+                    space=SVC_SPACE,
+                    methods=['adaptive_ashet'],
+                    outer_splits=svc_outer_splits,
+                    inner_splits=svc_inner_splits,
+                    n_iter=svc_n_iter,
+                    inner_repeats=svc_inner_repeats,
+                    seed=run_seed,
+                    metric=svc_metric,
+                    label=dataset_label,
+                    output_dir=output_dir,
+                    adaptive_p0_global=global_p0,
+                    cv_workers=cv_workers,
+                )
+            else:
+                results_ab, history_ab = repeated_holdout_benchmark(
+                    X=X,
+                    y=y,
+                    estimator_builder=mlp_builder,
+                    space=MLP_SPACE,
+                    methods=['adaptive_ashet'],
+                    n_repeats=mlp_n_repeats,
+                    test_size=mlp_test_size,
+                    inner_splits=mlp_inner_splits,
+                    n_iter=mlp_n_iter,
+                    inner_repeats=mlp_inner_repeats,
+                    seed=run_seed,
+                    metric=mlp_metric,
+                    label=dataset_label,
+                    output_dir=output_dir,
+                    adaptive_p0_global=global_p0,
+                    cv_workers=cv_workers,
+                )
+            results_ab = results_ab.copy()
+            history_ab = history_ab.copy()
+            results_ab['ablation_global_p0'] = global_p0
+            history_ab['ablation_global_p0'] = global_p0
+            results_ab['ablation_model'] = ablation_model
+            history_ab['ablation_model'] = ablation_model
+            return results_ab, history_ab
+
         for global_p0 in p0_values:
             log.info(
                 f"Starting global-search ablation run: model={ablation_model} | p0_global={global_p0:.2f}"
             )
-            for dataset_index, (dataset_label, X, y) in enumerate(loaded_datasets, start=1):
-                run_seed = (svc_seed if ablation_model == 'svc' else mlp_seed) + 1000 * dataset_index + int(global_p0 * 100)
-                if ablation_model == 'svc':
-                    results_ab, history_ab = nested_cv_benchmark(
-                        X=X,
-                        y=y,
-                        estimator_builder=svc_builder,
-                        space=SVC_SPACE,
-                        methods=['adaptive_ashet'],
-                        outer_splits=svc_outer_splits,
-                        inner_splits=svc_inner_splits,
-                        n_iter=svc_n_iter,
-                        inner_repeats=svc_inner_repeats,
-                        seed=run_seed,
-                        metric=svc_metric,
-                        label=dataset_label,
-                        output_dir=output_dir,
-                        adaptive_p0_global=global_p0,
-                    )
-                else:
-                    results_ab, history_ab = repeated_holdout_benchmark(
-                        X=X,
-                        y=y,
-                        estimator_builder=mlp_builder,
-                        space=MLP_SPACE,
-                        methods=['adaptive_ashet'],
-                        n_repeats=mlp_n_repeats,
-                        test_size=mlp_test_size,
-                        inner_splits=mlp_inner_splits,
-                        n_iter=mlp_n_iter,
-                        inner_repeats=mlp_inner_repeats,
-                        seed=run_seed,
-                        metric=mlp_metric,
-                        label=dataset_label,
-                        output_dir=output_dir,
-                        adaptive_p0_global=global_p0,
-                    )
-                results_ab = results_ab.copy()
-                history_ab = history_ab.copy()
-                results_ab['ablation_global_p0'] = global_p0
-                history_ab['ablation_global_p0'] = global_p0
-                results_ab['ablation_model'] = ablation_model
-                history_ab['ablation_model'] = ablation_model
-                ablation_results_frames.append(results_ab)
-                ablation_history_frames.append(history_ab)
+            if dataset_workers > 1:
+                with ThreadPoolExecutor(max_workers=dataset_workers) as executor:
+                    futures = [
+                        executor.submit(_run_ablation_for_dataset, global_p0, dataset_index, dataset_label, X, y)
+                        for dataset_index, (dataset_label, X, y) in enumerate(loaded_datasets, start=1)
+                    ]
+                    for future in as_completed(futures):
+                        results_ab, history_ab = future.result()
+                        ablation_results_frames.append(results_ab)
+                        ablation_history_frames.append(history_ab)
+            else:
+                for dataset_index, (dataset_label, X, y) in enumerate(loaded_datasets, start=1):
+                    results_ab, history_ab = _run_ablation_for_dataset(global_p0, dataset_index, dataset_label, X, y)
+                    ablation_results_frames.append(results_ab)
+                    ablation_history_frames.append(history_ab)
 
         if ablation_results_frames:
             ablation_results_all = pd.concat(ablation_results_frames, ignore_index=True)
@@ -585,13 +706,14 @@ if __name__ == '__main__':
     args = _parse_args()
     _ensure_optional_dependencies(args.methods)
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    log_file = args.log_file or (args.output_dir / 'experiment.log')
+    log_file = _resolve_log_file(args.output_dir, args.log_file)
     _setup_logging(args.log_level, log_file=log_file)
     manifest_path = _write_manifest(args.output_dir, args, log_file)
     log.info(f"Experiment preset: {args.preset}")
     log.info(f"Experiment methods: {args.methods}")
     log.info(f"Experiment manifest written to {manifest_path}")
-    log.info(f"Run log written to {log_file}")
+    log.info(f"Run started at local time: {pd.Timestamp.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    log.info(f"Run log written to {log_file.resolve()}")
     main(
         datasets=args.datasets,
         methods=args.methods,
@@ -617,4 +739,6 @@ if __name__ == '__main__':
         run_global_ablation=args.run_global_ablation,
         ablation_global_p0=args.ablation_global_p0,
         ablation_model=args.ablation_model,
+        parallel_datasets=args.parallel_datasets,
+        parallel_cv=args.parallel_cv,
     )

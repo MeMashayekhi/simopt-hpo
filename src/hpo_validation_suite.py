@@ -2,6 +2,7 @@
 import json
 import math
 import re
+from concurrent.futures import ThreadPoolExecutor
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
@@ -106,19 +107,31 @@ def crossval_score(
     repeats: int = 1,
     base_seed: int = 0,
     metric: str = 'accuracy',
+    cv_workers: int = 1,
 ) -> Tuple[float, float, List[float]]:
+    def _score_single_fold(tr, va, fold_seed: int) -> float:
+        est = estimator_builder(config, fold_seed)
+        est.fit(X[tr], y[tr])
+        pred = est.predict(X[va])
+        if metric == 'balanced_accuracy':
+            return float(balanced_accuracy_score(y[va], pred))
+        return float(accuracy_score(y[va], pred))
+
     scores = []
+    tasks = []
     for r in range(repeats):
         cv = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=base_seed + r)
-        for tr, va in cv.split(X, y):
-            est = estimator_builder(config, base_seed + r)
-            est.fit(X[tr], y[tr])
-            pred = est.predict(X[va])
-            if metric == 'balanced_accuracy':
-                s = balanced_accuracy_score(y[va], pred)
-            else:
-                s = accuracy_score(y[va], pred)
-            scores.append(float(s))
+        for fold_idx, (tr, va) in enumerate(cv.split(X, y), start=1):
+            fold_seed = base_seed + (r * 1000) + fold_idx
+            tasks.append((tr, va, fold_seed))
+
+    if cv_workers > 1 and len(tasks) > 1:
+        with ThreadPoolExecutor(max_workers=min(cv_workers, len(tasks))) as executor:
+            futures = [executor.submit(_score_single_fold, tr, va, fold_seed) for tr, va, fold_seed in tasks]
+            scores = [future.result() for future in futures]
+    else:
+        scores = [_score_single_fold(tr, va, fold_seed) for tr, va, fold_seed in tasks]
+
     return float(np.mean(scores)), float(np.std(scores)), scores
 
 
@@ -139,6 +152,7 @@ def run_random_search(
     inner_repeats: int = 1,
     seed: int = 0,
     metric: str = 'accuracy',
+    cv_workers: int = 1,
 ) -> SearchResult:
     rng = np.random.default_rng(seed)
     rows = []
@@ -146,7 +160,17 @@ def run_random_search(
     best_config = None
     for t in range(n_iter):
         cfg = sample_global(space, rng)
-        mean_score, std_score, _ = crossval_score(estimator_builder, cfg, X, y, inner_splits, inner_repeats, seed + 1000 + t, metric)
+        mean_score, std_score, _ = crossval_score(
+            estimator_builder,
+            cfg,
+            X,
+            y,
+            inner_splits,
+            inner_repeats,
+            seed + 1000 + t,
+            metric,
+            cv_workers,
+        )
         if mean_score > best_score:
             best_score = mean_score
             best_config = cfg
@@ -178,6 +202,7 @@ def run_adaptive_ashet(
     reward_window: int = 8,
     elite_frac: float = 0.2,
     temperature: float = 0.2,
+    cv_workers: int = 1,
 ) -> SearchResult:
     if p0 is None:
         p0 = {'G': 0.45, 'L': 0.20, 'R': 0.15, 'C': 0.20}
@@ -210,7 +235,17 @@ def run_adaptive_ashet(
             cfg = sample_global(space, rng)
 
         prev_best = archive[incumbent_key]['mean'] if incumbent_key is not None else -np.inf
-        mean_score, std_score, fold_scores = crossval_score(estimator_builder, cfg, X, y, inner_splits, inner_repeats, seed + 2000 + t, metric)
+        mean_score, std_score, fold_scores = crossval_score(
+            estimator_builder,
+            cfg,
+            X,
+            y,
+            inner_splits,
+            inner_repeats,
+            seed + 2000 + t,
+            metric,
+            cv_workers,
+        )
         key = config_to_key(cfg)
         if key in archive:
             archive[key]['scores'].extend(fold_scores)
@@ -259,6 +294,7 @@ def run_optuna_tpe(
     inner_repeats: int = 1,
     seed: int = 0,
     metric: str = 'accuracy',
+    cv_workers: int = 1,
 ) -> SearchResult:
     import optuna
     sampler = optuna.samplers.TPESampler(seed=seed)
@@ -275,7 +311,17 @@ def run_optuna_tpe(
                 cfg[k] = trial.suggest_int(k, spec.low, spec.high)
             elif isinstance(spec, CategoricalParam):
                 cfg[k] = trial.suggest_categorical(k, spec.choices)
-        mean_score, std_score, _ = crossval_score(estimator_builder, cfg, X, y, inner_splits, inner_repeats, seed + 3000 + trial.number, metric)
+        mean_score, std_score, _ = crossval_score(
+            estimator_builder,
+            cfg,
+            X,
+            y,
+            inner_splits,
+            inner_repeats,
+            seed + 3000 + trial.number,
+            metric,
+            cv_workers,
+        )
         best_score = max(best_score, mean_score)
         rows.append({
             'iter': trial.number + 1,
@@ -322,6 +368,7 @@ def run_smac3(
     metric: str = 'accuracy',
     output_root: Optional[Path] = None,
     run_name: Optional[str] = None,
+    cv_workers: int = 1,
 ) -> SearchResult:
     try:
         from smac import HyperparameterOptimizationFacade, Scenario
@@ -345,6 +392,7 @@ def run_smac3(
             repeats=inner_repeats,
             base_seed=seed,
             metric=metric,
+            cv_workers=cv_workers,
         )
         best_score = max(best_score, mean_score)
         rows.append({
@@ -385,6 +433,7 @@ def run_bohb(
     metric: str = 'accuracy',
     output_root: Optional[Path] = None,
     run_name: Optional[str] = None,
+    cv_workers: int = 1,
 ) -> SearchResult:
     try:
         from smac import MultiFidelityFacade, Scenario
@@ -410,6 +459,7 @@ def run_bohb(
             repeats=repeats,
             base_seed=seed,
             metric=metric,
+            cv_workers=cv_workers,
         )
         best_score = max(best_score, mean_score)
         rows.append({
@@ -451,6 +501,7 @@ def run_dehb(
     inner_repeats: int = 1,
     seed: int = 0,
     metric: str = 'accuracy',
+    cv_workers: int = 1,
 ) -> SearchResult:
     import shutil
     import tempfile
@@ -481,6 +532,7 @@ def run_dehb(
             repeats=repeats,
             base_seed=seed + len(rows),
             metric=metric,
+            cv_workers=cv_workers,
         )
         if mean_score > best_score:
             best_score = mean_score
@@ -530,6 +582,7 @@ def run_search_method(
     smac_output_root: Optional[Path] = None,
     run_name: Optional[str] = None,
     adaptive_p0_global: Optional[float] = None,
+    cv_workers: int = 1,
 ) -> SearchResult:
     if method == 'adaptive_ashet':
         p0 = None
@@ -552,6 +605,7 @@ def run_search_method(
             seed=seed,
             metric=metric,
             p0=p0,
+            cv_workers=cv_workers,
         )
     if method == 'random_search':
         return run_random_search(
@@ -564,6 +618,7 @@ def run_search_method(
             inner_repeats=inner_repeats,
             seed=seed,
             metric=metric,
+            cv_workers=cv_workers,
         )
     if method == 'optuna_tpe':
         return run_optuna_tpe(
@@ -576,6 +631,7 @@ def run_search_method(
             inner_repeats=inner_repeats,
             seed=seed,
             metric=metric,
+            cv_workers=cv_workers,
         )
     if method == 'smac3':
         return run_smac3(
@@ -590,6 +646,7 @@ def run_search_method(
             metric=metric,
             output_root=smac_output_root,
             run_name=run_name,
+            cv_workers=cv_workers,
         )
     if method == 'bohb':
         return run_bohb(
@@ -604,6 +661,7 @@ def run_search_method(
             metric=metric,
             output_root=smac_output_root,
             run_name=run_name,
+            cv_workers=cv_workers,
         )
     if method == 'dehb':
         return run_dehb(
@@ -616,6 +674,7 @@ def run_search_method(
             inner_repeats=inner_repeats,
             seed=seed,
             metric=metric,
+            cv_workers=cv_workers,
         )
     raise ValueError(f'Unknown method: {method}')
 
@@ -635,6 +694,7 @@ def nested_cv_benchmark(
     label: str = 'dataset',
     output_dir: Optional[Path] = None,
     adaptive_p0_global: Optional[float] = None,
+    cv_workers: int = 1,
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
     outer = StratifiedKFold(n_splits=outer_splits, shuffle=True, random_state=seed)
     smac_output_root = (output_dir / 'smac3_output') if output_dir is not None else None
@@ -659,6 +719,7 @@ def nested_cv_benchmark(
                 smac_output_root=smac_output_root,
                 run_name=f'{label}__nested_fold_{fold_id}__{method}',
                 adaptive_p0_global=adaptive_p0_global,
+                cv_workers=cv_workers,
             )
             est = estimator_builder(res.best_config, seed + 9000 + fold_id)
             est.fit(Xtr, ytr)
@@ -698,6 +759,7 @@ def repeated_holdout_benchmark(
     label: str = 'dataset',
     output_dir: Optional[Path] = None,
     adaptive_p0_global: Optional[float] = None,
+    cv_workers: int = 1,
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
     splitter = StratifiedShuffleSplit(n_splits=n_repeats, test_size=test_size, random_state=seed)
     smac_output_root = (output_dir / 'smac3_output') if output_dir is not None else None
@@ -722,6 +784,7 @@ def repeated_holdout_benchmark(
                 smac_output_root=smac_output_root,
                 run_name=f'{label}__holdout_repeat_{rep}__{method}',
                 adaptive_p0_global=adaptive_p0_global,
+                cv_workers=cv_workers,
             )
             est = estimator_builder(res.best_config, seed + 11000 + rep)
             est.fit(Xtr, ytr)
