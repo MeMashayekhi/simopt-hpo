@@ -118,6 +118,19 @@ def _write_csv_atomic(frame: pd.DataFrame, path: Path) -> None:
     tmp_path.replace(path)
 
 
+def _write_csv_batch_atomic(rows: list[tuple[pd.DataFrame, Path]], max_workers: int = 3) -> None:
+    if not rows:
+        return
+    if len(rows) == 1:
+        frame, path = rows[0]
+        _write_csv_atomic(frame, path)
+        return
+    with ThreadPoolExecutor(max_workers=min(max_workers, len(rows))) as executor:
+        futures = [executor.submit(_write_csv_atomic, frame, path) for frame, path in rows]
+        for future in as_completed(futures):
+            future.result()
+
+
 def _write_dataset_checkpoint(
     output_dir: Path,
     phase: str,
@@ -127,9 +140,11 @@ def _write_dataset_checkpoint(
 ) -> None:
     checkpoint_dir = output_dir / 'checkpoints' / phase
     safe_label = _slugify(dataset_label)
-    _write_csv_atomic(results, checkpoint_dir / f'{safe_label}__results_checkpoint.csv')
-    _write_csv_atomic(history, checkpoint_dir / f'{safe_label}__history_checkpoint.csv')
-    _write_csv_atomic(summarize_results(results), checkpoint_dir / f'{safe_label}__summary_checkpoint.csv')
+    _write_csv_batch_atomic([
+        (results, checkpoint_dir / f'{safe_label}__results_checkpoint.csv'),
+        (history, checkpoint_dir / f'{safe_label}__history_checkpoint.csv'),
+        (summarize_results(results), checkpoint_dir / f'{safe_label}__summary_checkpoint.csv'),
+    ])
 
 
 def _write_phase_checkpoint_snapshot(
@@ -139,20 +154,19 @@ def _write_phase_checkpoint_snapshot(
     history_frames: list[pd.DataFrame],
 ) -> None:
     checkpoint_dir = output_dir / 'checkpoints' / phase
+    rows_to_write: list[tuple[pd.DataFrame, Path]] = []
     if results_frames:
         combined_results = pd.concat(results_frames, ignore_index=True)
-        _write_csv_atomic(combined_results, checkpoint_dir / 'all_datasets__results_checkpoint.csv')
-        _write_csv_atomic(summarize_results(combined_results), checkpoint_dir / 'all_datasets__summary_checkpoint.csv')
+        rows_to_write.append((combined_results, checkpoint_dir / 'all_datasets__results_checkpoint.csv'))
+        rows_to_write.append((summarize_results(combined_results), checkpoint_dir / 'all_datasets__summary_checkpoint.csv'))
     if history_frames:
         combined_history = pd.concat(history_frames, ignore_index=True)
-        _write_csv_atomic(combined_history, checkpoint_dir / 'all_datasets__history_checkpoint.csv')
+        rows_to_write.append((combined_history, checkpoint_dir / 'all_datasets__history_checkpoint.csv'))
+    _write_csv_batch_atomic(rows_to_write)
 
 
 def _order_methods(methods: list[str]) -> list[str]:
-    ordered = list(dict.fromkeys(methods))
-    if 'smac3' not in ordered:
-        return ordered
-    return [method for method in ordered if method != 'smac3'] + ['smac3']
+    return list(dict.fromkeys(methods))
 
 
 def _migrate_legacy_smac_output(output_dir: Path) -> None:
@@ -198,10 +212,30 @@ def _compute_parallel_workers(
     n_datasets: int,
     parallel_datasets: bool,
     parallel_cv: bool,
+    dataset_workers_override: int | None = None,
+    cv_workers_override: int | None = None,
 ) -> tuple[int, int]:
     cpu_count = max(1, os.cpu_count() or 1)
-    dataset_workers = min(n_datasets, cpu_count) if parallel_datasets and n_datasets > 1 else 1
-    cv_workers = max(1, cpu_count // dataset_workers) if parallel_cv else 1
+    reserve_cores = 1 if cpu_count > 2 else 0
+    usable_cpus = max(1, cpu_count - reserve_cores)
+
+    if dataset_workers_override is not None and dataset_workers_override < 1:
+        raise ValueError('--dataset-workers must be >= 1')
+    if cv_workers_override is not None and cv_workers_override < 1:
+        raise ValueError('--cv-workers must be >= 1')
+
+    max_dataset_workers = max(1, min(n_datasets, usable_cpus))
+    if dataset_workers_override is not None:
+        dataset_workers = min(dataset_workers_override, max_dataset_workers)
+    else:
+        dataset_workers = max_dataset_workers if parallel_datasets and n_datasets > 1 else 1
+
+    max_cv_workers = max(1, usable_cpus // dataset_workers)
+    if cv_workers_override is not None:
+        cv_workers = min(cv_workers_override, max_cv_workers)
+    else:
+        cv_workers = max_cv_workers if parallel_cv else 1
+
     return dataset_workers, cv_workers
 
 
@@ -276,6 +310,18 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help='Disable parallel execution of cross-validation folds.',
     )
     parser.set_defaults(parallel_cv=True)
+    parser.add_argument(
+        '--dataset-workers',
+        type=int,
+        default=None,
+        help='Optional override for number of datasets processed in parallel.',
+    )
+    parser.add_argument(
+        '--cv-workers',
+        type=int,
+        default=None,
+        help='Optional override for parallel cross-validation workers per dataset task.',
+    )
     parser.add_argument(
         '--plot-results',
         dest='plot_results',
@@ -463,6 +509,8 @@ def _write_manifest(output_dir: Path, args: argparse.Namespace, log_file: Path) 
         'parallel': {
             'datasets': args.parallel_datasets,
             'cross_validation': args.parallel_cv,
+            'dataset_workers': args.dataset_workers,
+            'cv_workers': args.cv_workers,
         },
         'plotting': {
             'enabled': args.plot_results,
@@ -526,6 +574,8 @@ def main(
     ablation_model: str = 'svc',
     parallel_datasets: bool = True,
     parallel_cv: bool = True,
+    dataset_workers_override: int | None = None,
+    cv_workers_override: int | None = None,
 ) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     (output_dir / 'checkpoints').mkdir(parents=True, exist_ok=True)
@@ -533,15 +583,18 @@ def main(
     requested_methods = list(methods)
     methods = _order_methods(methods)
     if methods != requested_methods:
-        log.info(f'Method execution order adjusted to place smac3 last: {methods}')
+        log.info(f'Method list contained duplicates; preserving first occurrence order: {methods}')
     loaded_datasets = _load_requested_datasets(datasets)
     dataset_workers, cv_workers = _compute_parallel_workers(
         n_datasets=len(loaded_datasets),
         parallel_datasets=parallel_datasets,
         parallel_cv=parallel_cv,
+        dataset_workers_override=dataset_workers_override,
+        cv_workers_override=cv_workers_override,
     )
+    cpu_count = max(1, os.cpu_count() or 1)
     log.info(
-        f'Parallel execution: datasets={parallel_datasets} (workers={dataset_workers}), '
+        f'Parallel execution: cpu_count={cpu_count}, datasets={parallel_datasets} (workers={dataset_workers}), '
         f'cross_validation={parallel_cv} (workers={cv_workers})'
     )
 
@@ -600,9 +653,11 @@ def main(
     svc_results_path = output_dir / 'svc_nested_results.csv'
     svc_history_path = output_dir / 'svc_nested_history.csv'
     svc_summary_path = output_dir / 'svc_nested_summary.csv'
-    svc_results_all.to_csv(svc_results_path, index=False)
-    svc_history_all.to_csv(svc_history_path, index=False)
-    summarize_results(svc_results_all).to_csv(svc_summary_path, index=False)
+    _write_csv_batch_atomic([
+        (svc_results_all, svc_results_path),
+        (svc_history_all, svc_history_path),
+        (summarize_results(svc_results_all), svc_summary_path),
+    ])
     log.info(f"SVC results written to {svc_results_path}")
     log.info(f"SVC history written to {svc_history_path}")
     log.info(f"SVC summary written to {svc_summary_path}")
@@ -663,9 +718,11 @@ def main(
     mlp_results_path = output_dir / 'mlp_holdout_results.csv'
     mlp_history_path = output_dir / 'mlp_holdout_history.csv'
     mlp_summary_path = output_dir / 'mlp_holdout_summary.csv'
-    mlp_results_all.to_csv(mlp_results_path, index=False)
-    mlp_history_all.to_csv(mlp_history_path, index=False)
-    summarize_results(mlp_results_all).to_csv(mlp_summary_path, index=False)
+    _write_csv_batch_atomic([
+        (mlp_results_all, mlp_results_path),
+        (mlp_history_all, mlp_history_path),
+        (summarize_results(mlp_results_all), mlp_summary_path),
+    ])
     log.info(f"MLP results written to {mlp_results_path}")
     log.info(f"MLP history written to {mlp_history_path}")
     log.info(f"MLP summary written to {mlp_summary_path}")
@@ -799,9 +856,11 @@ def main(
             ablation_history_all = pd.concat(ablation_history_frames, ignore_index=True)
             ablation_results_path = output_dir / 'adaptive_global_p0_ablation_results.csv'
             ablation_history_path = output_dir / 'adaptive_global_p0_ablation_history.csv'
-            ablation_results_all.to_csv(ablation_results_path, index=False)
-            ablation_history_all.to_csv(ablation_history_path, index=False)
-            summarize_results(ablation_results_all).to_csv(output_dir / 'adaptive_global_p0_ablation_summary.csv', index=False)
+            _write_csv_batch_atomic([
+                (ablation_results_all, ablation_results_path),
+                (ablation_history_all, ablation_history_path),
+                (summarize_results(ablation_results_all), output_dir / 'adaptive_global_p0_ablation_summary.csv'),
+            ])
             log.info(f"Global-search ablation results written to {ablation_results_path}")
             log.info(f"Global-search ablation history written to {ablation_history_path}")
 
@@ -848,4 +907,6 @@ if __name__ == '__main__':
         ablation_model=args.ablation_model,
         parallel_datasets=args.parallel_datasets,
         parallel_cv=args.parallel_cv,
+        dataset_workers_override=args.dataset_workers,
+        cv_workers_override=args.cv_workers,
     )

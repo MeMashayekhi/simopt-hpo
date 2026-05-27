@@ -83,8 +83,13 @@ def _persist_checkpoint_frames(
         return
     results_frame = pd.DataFrame(all_rows)
     history_frame = pd.concat(histories, ignore_index=True) if histories else pd.DataFrame()
-    _write_csv_atomic(results_frame, results_path)
-    _write_csv_atomic(history_frame, history_path)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [
+            executor.submit(_write_csv_atomic, results_frame, results_path),
+            executor.submit(_write_csv_atomic, history_frame, history_path),
+        ]
+        for future in futures:
+            future.result()
 
 
 def config_to_key(config: Dict[str, Any]) -> str:
