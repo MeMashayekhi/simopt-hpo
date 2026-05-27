@@ -3,6 +3,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -36,10 +37,11 @@ except ImportError:
 
 log = logging.getLogger(__name__)
 
-ALL_METHODS = ['adaptive_ashet', 'random_search', 'optuna_tpe', 'smac3', 'bohb', 'dehb']
-COMPREHENSIVE_METHODS = ['adaptive_ashet', 'random_search', 'optuna_tpe', 'smac3', 'bohb']
+ALL_METHODS = ['adaptive_ashet', 'random_search', 'optuna_tpe', 'bohb', 'dehb', 'smac3']
+COMPREHENSIVE_METHODS = ['adaptive_ashet', 'random_search', 'optuna_tpe', 'bohb']
 if sys.version_info < (3, 13):
     COMPREHENSIVE_METHODS.append('dehb')
+COMPREHENSIVE_METHODS.append('smac3')
 
 
 @dataclass(frozen=True)
@@ -103,6 +105,70 @@ PROFILE_DEFAULTS = {
 }
 
 DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parents[1] / 'output'
+
+
+def _slugify(text: str) -> str:
+    return re.sub(r'[^A-Za-z0-9_.-]+', '_', text).strip('_')
+
+
+def _write_csv_atomic(frame: pd.DataFrame, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(path.suffix + '.tmp')
+    frame.to_csv(tmp_path, index=False)
+    tmp_path.replace(path)
+
+
+def _write_dataset_checkpoint(
+    output_dir: Path,
+    phase: str,
+    dataset_label: str,
+    results: pd.DataFrame,
+    history: pd.DataFrame,
+) -> None:
+    checkpoint_dir = output_dir / 'checkpoints' / phase
+    safe_label = _slugify(dataset_label)
+    _write_csv_atomic(results, checkpoint_dir / f'{safe_label}__results_checkpoint.csv')
+    _write_csv_atomic(history, checkpoint_dir / f'{safe_label}__history_checkpoint.csv')
+    _write_csv_atomic(summarize_results(results), checkpoint_dir / f'{safe_label}__summary_checkpoint.csv')
+
+
+def _write_phase_checkpoint_snapshot(
+    output_dir: Path,
+    phase: str,
+    results_frames: list[pd.DataFrame],
+    history_frames: list[pd.DataFrame],
+) -> None:
+    checkpoint_dir = output_dir / 'checkpoints' / phase
+    if results_frames:
+        combined_results = pd.concat(results_frames, ignore_index=True)
+        _write_csv_atomic(combined_results, checkpoint_dir / 'all_datasets__results_checkpoint.csv')
+        _write_csv_atomic(summarize_results(combined_results), checkpoint_dir / 'all_datasets__summary_checkpoint.csv')
+    if history_frames:
+        combined_history = pd.concat(history_frames, ignore_index=True)
+        _write_csv_atomic(combined_history, checkpoint_dir / 'all_datasets__history_checkpoint.csv')
+
+
+def _order_methods(methods: list[str]) -> list[str]:
+    ordered = list(dict.fromkeys(methods))
+    if 'smac3' not in ordered:
+        return ordered
+    return [method for method in ordered if method != 'smac3'] + ['smac3']
+
+
+def _migrate_legacy_smac_output(output_dir: Path) -> None:
+    legacy_dir = output_dir / 'smac3_output'
+    target_dir = output_dir / 'checkpoints' / 'smac3_output'
+    if not legacy_dir.exists():
+        return
+    if target_dir.exists():
+        log.warning(
+            f'Both legacy and checkpoint SMAC artifact directories exist. Keeping legacy directory at {legacy_dir}. '
+            f'New runs will use {target_dir}.'
+        )
+        return
+    target_dir.parent.mkdir(parents=True, exist_ok=True)
+    legacy_dir.rename(target_dir)
+    log.info(f'Moved legacy SMAC/BOHB artifacts to checkpoint directory: {target_dir}')
 
 
 def _setup_logging(level: str, log_file: Path | None = None) -> None:
@@ -462,6 +528,12 @@ def main(
     parallel_cv: bool = True,
 ) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / 'checkpoints').mkdir(parents=True, exist_ok=True)
+    _migrate_legacy_smac_output(output_dir)
+    requested_methods = list(methods)
+    methods = _order_methods(methods)
+    if methods != requested_methods:
+        log.info(f'Method execution order adjusted to place smac3 last: {methods}')
     loaded_datasets = _load_requested_datasets(datasets)
     dataset_workers, cv_workers = _compute_parallel_workers(
         n_datasets=len(loaded_datasets),
@@ -509,14 +581,18 @@ def main(
                 for dataset_index, (dataset_label, X, y) in enumerate(loaded_datasets, start=1)
             ]
             for future in as_completed(futures):
-                _, results, history = future.result()
+                dataset_label, results, history = future.result()
                 svc_results_frames.append(results)
                 svc_history_frames.append(history)
+                _write_dataset_checkpoint(output_dir, 'svc_nested', dataset_label, results, history)
+                _write_phase_checkpoint_snapshot(output_dir, 'svc_nested', svc_results_frames, svc_history_frames)
     else:
         for dataset_index, (dataset_label, X, y) in enumerate(loaded_datasets, start=1):
             _, results, history = _run_svc_for_dataset(dataset_index, dataset_label, X, y)
             svc_results_frames.append(results)
             svc_history_frames.append(history)
+            _write_dataset_checkpoint(output_dir, 'svc_nested', dataset_label, results, history)
+            _write_phase_checkpoint_snapshot(output_dir, 'svc_nested', svc_results_frames, svc_history_frames)
 
     svc_results_all = pd.concat(svc_results_frames, ignore_index=True)
     svc_history_all = pd.concat(svc_history_frames, ignore_index=True)
@@ -568,14 +644,18 @@ def main(
                 for dataset_index, (dataset_label, X, y) in enumerate(loaded_datasets, start=1)
             ]
             for future in as_completed(futures):
-                _, results2, history2 = future.result()
+                dataset_label, results2, history2 = future.result()
                 mlp_results_frames.append(results2)
                 mlp_history_frames.append(history2)
+                _write_dataset_checkpoint(output_dir, 'mlp_holdout', dataset_label, results2, history2)
+                _write_phase_checkpoint_snapshot(output_dir, 'mlp_holdout', mlp_results_frames, mlp_history_frames)
     else:
         for dataset_index, (dataset_label, X, y) in enumerate(loaded_datasets, start=1):
             _, results2, history2 = _run_mlp_for_dataset(dataset_index, dataset_label, X, y)
             mlp_results_frames.append(results2)
             mlp_history_frames.append(history2)
+            _write_dataset_checkpoint(output_dir, 'mlp_holdout', dataset_label, results2, history2)
+            _write_phase_checkpoint_snapshot(output_dir, 'mlp_holdout', mlp_results_frames, mlp_history_frames)
 
     mlp_results_all = pd.concat(mlp_results_frames, ignore_index=True)
     mlp_history_all = pd.concat(mlp_history_frames, ignore_index=True)
@@ -666,7 +746,7 @@ def main(
             history_ab['ablation_global_p0'] = global_p0
             results_ab['ablation_model'] = ablation_model
             history_ab['ablation_model'] = ablation_model
-            return results_ab, history_ab
+            return dataset_label, global_p0, results_ab, history_ab
 
         for global_p0 in p0_values:
             log.info(
@@ -679,14 +759,40 @@ def main(
                         for dataset_index, (dataset_label, X, y) in enumerate(loaded_datasets, start=1)
                     ]
                     for future in as_completed(futures):
-                        results_ab, history_ab = future.result()
+                        dataset_label, p0_value, results_ab, history_ab = future.result()
                         ablation_results_frames.append(results_ab)
                         ablation_history_frames.append(history_ab)
+                        _write_dataset_checkpoint(
+                            output_dir,
+                            f'global_ablation_{ablation_model}',
+                            f'{dataset_label}__p0_{p0_value:.2f}',
+                            results_ab,
+                            history_ab,
+                        )
+                        _write_phase_checkpoint_snapshot(
+                            output_dir,
+                            f'global_ablation_{ablation_model}',
+                            ablation_results_frames,
+                            ablation_history_frames,
+                        )
             else:
                 for dataset_index, (dataset_label, X, y) in enumerate(loaded_datasets, start=1):
-                    results_ab, history_ab = _run_ablation_for_dataset(global_p0, dataset_index, dataset_label, X, y)
+                    _, p0_value, results_ab, history_ab = _run_ablation_for_dataset(global_p0, dataset_index, dataset_label, X, y)
                     ablation_results_frames.append(results_ab)
                     ablation_history_frames.append(history_ab)
+                    _write_dataset_checkpoint(
+                        output_dir,
+                        f'global_ablation_{ablation_model}',
+                        f'{dataset_label}__p0_{p0_value:.2f}',
+                        results_ab,
+                        history_ab,
+                    )
+                    _write_phase_checkpoint_snapshot(
+                        output_dir,
+                        f'global_ablation_{ablation_model}',
+                        ablation_results_frames,
+                        ablation_history_frames,
+                    )
 
         if ablation_results_frames:
             ablation_results_all = pd.concat(ablation_results_frames, ignore_index=True)
@@ -704,13 +810,14 @@ def main(
 
 if __name__ == '__main__':
     args = _parse_args()
+    args.methods = _order_methods(args.methods)
     _ensure_optional_dependencies(args.methods)
     args.output_dir.mkdir(parents=True, exist_ok=True)
     log_file = _resolve_log_file(args.output_dir, args.log_file)
     _setup_logging(args.log_level, log_file=log_file)
     manifest_path = _write_manifest(args.output_dir, args, log_file)
     log.info(f"Experiment preset: {args.preset}")
-    log.info(f"Experiment methods: {args.methods}")
+    log.info(f"Experiment methods (run order): {args.methods}")
     log.info(f"Experiment manifest written to {manifest_path}")
     log.info(f"Run started at local time: {pd.Timestamp.now().strftime('%Y-%m-%d %H:%M:%S')}")
     log.info(f"Run log written to {log_file.resolve()}")

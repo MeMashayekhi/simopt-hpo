@@ -1,5 +1,6 @@
 
 import json
+import logging
 import math
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -19,6 +20,9 @@ except ImportError:
     from config import CategoricalParam, FloatParam, IntParam, SearchSpace
 
 
+log = logging.getLogger(__name__)
+
+
 def _to_builtin(x):
     if isinstance(x, (np.integer,)):
         return int(x)
@@ -29,6 +33,58 @@ def _to_builtin(x):
 
 def _slugify(text: str) -> str:
     return re.sub(r'[^A-Za-z0-9_.-]+', '_', text).strip('_')
+
+
+def _write_csv_atomic(frame: pd.DataFrame, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(path.suffix + '.tmp')
+    frame.to_csv(tmp_path, index=False)
+    tmp_path.replace(path)
+
+
+def _resolve_checkpoint_paths(output_dir: Optional[Path], stage: str, label: str) -> tuple[Optional[Path], Optional[Path]]:
+    if output_dir is None:
+        return None, None
+    root = output_dir / 'checkpoints' / stage
+    root.mkdir(parents=True, exist_ok=True)
+    safe_label = _slugify(label)
+    return (
+        root / f'{safe_label}__results_checkpoint.csv',
+        root / f'{safe_label}__history_checkpoint.csv',
+    )
+
+
+def _load_checkpoint_frame(path: Optional[Path], required_columns: set[str]) -> pd.DataFrame:
+    if path is None or not path.exists():
+        return pd.DataFrame()
+    try:
+        frame = pd.read_csv(path)
+    except Exception as exc:
+        log.warning(f'Could not read checkpoint file {path}: {exc}. Ignoring checkpoint and continuing.')
+        return pd.DataFrame()
+
+    missing_columns = required_columns - set(frame.columns)
+    if missing_columns:
+        log.warning(
+            f'Checkpoint file {path} is missing columns {sorted(missing_columns)}. '
+            'Ignoring checkpoint and continuing.'
+        )
+        return pd.DataFrame()
+    return frame
+
+
+def _persist_checkpoint_frames(
+    all_rows: list[dict[str, Any]],
+    histories: list[pd.DataFrame],
+    results_path: Optional[Path],
+    history_path: Optional[Path],
+) -> None:
+    if results_path is None or history_path is None:
+        return
+    results_frame = pd.DataFrame(all_rows)
+    history_frame = pd.concat(histories, ignore_index=True) if histories else pd.DataFrame()
+    _write_csv_atomic(results_frame, results_path)
+    _write_csv_atomic(history_frame, history_path)
 
 
 def config_to_key(config: Dict[str, Any]) -> str:
@@ -697,14 +753,49 @@ def nested_cv_benchmark(
     cv_workers: int = 1,
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
     outer = StratifiedKFold(n_splits=outer_splits, shuffle=True, random_state=seed)
-    smac_output_root = (output_dir / 'smac3_output') if output_dir is not None else None
+    smac_output_root = (output_dir / 'checkpoints' / 'smac3_output') if output_dir is not None else None
     if smac_output_root is not None:
         smac_output_root.mkdir(parents=True, exist_ok=True)
-    all_rows = []
-    histories = []
+    checkpoint_results_path, checkpoint_history_path = _resolve_checkpoint_paths(output_dir, 'nested_cv', label)
+
+    existing_results = _load_checkpoint_frame(checkpoint_results_path, {'fold', 'method'})
+    if not existing_results.empty:
+        existing_results = existing_results.loc[existing_results['method'].isin(methods)].copy()
+        existing_results['fold'] = pd.to_numeric(existing_results['fold'], errors='coerce')
+        existing_results = existing_results.loc[existing_results['fold'].between(1, outer_splits)].copy()
+        existing_results['fold'] = existing_results['fold'].astype(int)
+
+    existing_history = _load_checkpoint_frame(checkpoint_history_path, {'fold', 'method'})
+    if not existing_history.empty:
+        existing_history = existing_history.loc[existing_history['method'].isin(methods)].copy()
+        existing_history['fold'] = pd.to_numeric(existing_history['fold'], errors='coerce')
+        existing_history = existing_history.loc[existing_history['fold'].between(1, outer_splits)].copy()
+        existing_history['fold'] = existing_history['fold'].astype(int)
+
+    completed_pairs = set()
+    if not existing_results.empty:
+        completed_pairs = {
+            (int(fold), method)
+            for fold, method in existing_results[['fold', 'method']].drop_duplicates().itertuples(index=False, name=None)
+        }
+        log.info(
+            f'Loaded nested-CV checkpoint for dataset={label}. '
+            f'Completed fold/method pairs to reuse: {len(completed_pairs)}'
+        )
+
+    all_rows = existing_results.to_dict('records') if not existing_results.empty else []
+    histories = [existing_history] if not existing_history.empty else []
+
     for fold_id, (tr, te) in enumerate(outer.split(X, y), start=1):
         Xtr, Xte, ytr, yte = X[tr], X[te], y[tr], y[te]
         for method in methods:
+            if (fold_id, method) in completed_pairs:
+                log.info(
+                    f'Skipping nested-CV run from checkpoint: dataset={label} | fold={fold_id} | method={method}'
+                )
+                continue
+
+            log.info(f'Starting nested-CV run: dataset={label} | fold={fold_id} | method={method}')
             res = run_search_method(
                 method=method,
                 estimator_builder=estimator_builder,
@@ -738,6 +829,17 @@ def nested_cv_benchmark(
             h['fold'] = fold_id
             h['method'] = method
             histories.append(h)
+            completed_pairs.add((fold_id, method))
+
+            log.info(
+                f'Finished nested-CV run: dataset={label} | fold={fold_id} | method={method} | '
+                f'inner_best_score={res.best_score:.6f} | '
+                f'test_accuracy={all_rows[-1]["test_accuracy"]:.6f} | '
+                f'test_balanced_accuracy={all_rows[-1]["test_balanced_accuracy"]:.6f}'
+            )
+
+            _persist_checkpoint_frames(all_rows, histories, checkpoint_results_path, checkpoint_history_path)
+
     results = pd.DataFrame(all_rows)
     hist = pd.concat(histories, ignore_index=True) if histories else pd.DataFrame()
     return results, hist
@@ -762,14 +864,49 @@ def repeated_holdout_benchmark(
     cv_workers: int = 1,
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
     splitter = StratifiedShuffleSplit(n_splits=n_repeats, test_size=test_size, random_state=seed)
-    smac_output_root = (output_dir / 'smac3_output') if output_dir is not None else None
+    smac_output_root = (output_dir / 'checkpoints' / 'smac3_output') if output_dir is not None else None
     if smac_output_root is not None:
         smac_output_root.mkdir(parents=True, exist_ok=True)
-    all_rows = []
-    histories = []
+    checkpoint_results_path, checkpoint_history_path = _resolve_checkpoint_paths(output_dir, 'holdout', label)
+
+    existing_results = _load_checkpoint_frame(checkpoint_results_path, {'repeat', 'method'})
+    if not existing_results.empty:
+        existing_results = existing_results.loc[existing_results['method'].isin(methods)].copy()
+        existing_results['repeat'] = pd.to_numeric(existing_results['repeat'], errors='coerce')
+        existing_results = existing_results.loc[existing_results['repeat'].between(1, n_repeats)].copy()
+        existing_results['repeat'] = existing_results['repeat'].astype(int)
+
+    existing_history = _load_checkpoint_frame(checkpoint_history_path, {'repeat', 'method'})
+    if not existing_history.empty:
+        existing_history = existing_history.loc[existing_history['method'].isin(methods)].copy()
+        existing_history['repeat'] = pd.to_numeric(existing_history['repeat'], errors='coerce')
+        existing_history = existing_history.loc[existing_history['repeat'].between(1, n_repeats)].copy()
+        existing_history['repeat'] = existing_history['repeat'].astype(int)
+
+    completed_pairs = set()
+    if not existing_results.empty:
+        completed_pairs = {
+            (int(repeat), method)
+            for repeat, method in existing_results[['repeat', 'method']].drop_duplicates().itertuples(index=False, name=None)
+        }
+        log.info(
+            f'Loaded holdout checkpoint for dataset={label}. '
+            f'Completed repeat/method pairs to reuse: {len(completed_pairs)}'
+        )
+
+    all_rows = existing_results.to_dict('records') if not existing_results.empty else []
+    histories = [existing_history] if not existing_history.empty else []
+
     for rep, (tr, te) in enumerate(splitter.split(X, y), start=1):
         Xtr, Xte, ytr, yte = X[tr], X[te], y[tr], y[te]
         for method in methods:
+            if (rep, method) in completed_pairs:
+                log.info(
+                    f'Skipping holdout run from checkpoint: dataset={label} | repeat={rep} | method={method}'
+                )
+                continue
+
+            log.info(f'Starting holdout run: dataset={label} | repeat={rep} | method={method}')
             res = run_search_method(
                 method=method,
                 estimator_builder=estimator_builder,
@@ -803,6 +940,17 @@ def repeated_holdout_benchmark(
             h['repeat'] = rep
             h['method'] = method
             histories.append(h)
+            completed_pairs.add((rep, method))
+
+            log.info(
+                f'Finished holdout run: dataset={label} | repeat={rep} | method={method} | '
+                f'inner_best_score={res.best_score:.6f} | '
+                f'test_accuracy={all_rows[-1]["test_accuracy"]:.6f} | '
+                f'test_balanced_accuracy={all_rows[-1]["test_balanced_accuracy"]:.6f}'
+            )
+
+            _persist_checkpoint_frames(all_rows, histories, checkpoint_results_path, checkpoint_history_path)
+
     results = pd.DataFrame(all_rows)
     hist = pd.concat(histories, ignore_index=True) if histories else pd.DataFrame()
     return results, hist
