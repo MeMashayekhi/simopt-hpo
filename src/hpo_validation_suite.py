@@ -6,6 +6,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from collections import deque
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -459,54 +460,78 @@ def _history_from_runhistory(runhistory, action: str, include_budget: bool = Fal
     return pd.DataFrame(rows), (best if np.isfinite(best) else -np.inf)
 
 
-class _SmacTargetFunction:
-    """Top-level (picklable) SMAC/BOHB target function.
+def _smac_target_function(
+    config,
+    seed: int = 0,
+    budget: float | None = None,
+    *,
+    estimator_builder: Callable[[Dict[str, Any], int], Any],
+    X,
+    y,
+    inner_splits: int,
+    inner_repeats: int,
+    metric: str,
+    cv_workers: int,
+) -> float:
+    """Top-level (picklable) SMAC/BOHB trial evaluation.
 
     Defined at module scope rather than as a local closure so it can be
     serialized to dask workers when SMAC evaluates trials in parallel
     (``n_workers > 1``). SMAC pickles the target with the standard ``pickle``
     module, which cannot serialize local closures, so a closure raises
-    ``PicklingError`` on the parallel path.
+    ``PicklingError`` on the parallel path. SMAC also introspects the target via
+    ``inspect.signature`` and reads ``__code__`` for run metadata; wrapping this
+    function in ``functools.partial`` (see :func:`_make_smac_target`) keeps it
+    both picklable and introspectable, which SMAC special-cases.
 
-    The call signature accepts an optional ``budget`` so the same object works
-    for both the single-fidelity (``HyperparameterOptimizationFacade``) and
-    multi-fidelity (``MultiFidelityFacade``/BOHB) facades. When ``budget`` is
-    provided it is interpreted as the number of CV repeats for that trial.
+    The optional ``budget`` lets the same target serve both the single-fidelity
+    (``HyperparameterOptimizationFacade``) and multi-fidelity
+    (``MultiFidelityFacade``/BOHB) facades; when provided it is interpreted as
+    the number of CV repeats for that trial.
     """
-
-    def __init__(
-        self,
-        estimator_builder: Callable[[Dict[str, Any], int], Any],
+    cfg = {k: _to_builtin(v) for k, v in config.items()}
+    repeats = max(1, int(round(budget))) if budget is not None else max(1, int(inner_repeats))
+    mean_score, _, _ = crossval_score(
+        estimator_builder,
+        cfg,
         X,
         y,
-        inner_splits: int,
-        inner_repeats: int,
-        metric: str,
-        cv_workers: int,
-    ) -> None:
-        self.estimator_builder = estimator_builder
-        self.X = X
-        self.y = y
-        self.inner_splits = inner_splits
-        self.inner_repeats = max(1, int(inner_repeats))
-        self.metric = metric
-        self.cv_workers = cv_workers
+        n_splits=inner_splits,
+        repeats=repeats,
+        base_seed=seed,
+        metric=metric,
+        cv_workers=cv_workers,
+    )
+    return -mean_score
 
-    def __call__(self, config, seed: int = 0, budget: float | None = None) -> float:
-        cfg = {k: _to_builtin(v) for k, v in config.items()}
-        repeats = max(1, int(round(budget))) if budget is not None else self.inner_repeats
-        mean_score, _, _ = crossval_score(
-            self.estimator_builder,
-            cfg,
-            self.X,
-            self.y,
-            n_splits=self.inner_splits,
-            repeats=repeats,
-            base_seed=seed,
-            metric=self.metric,
-            cv_workers=self.cv_workers,
-        )
-        return -mean_score
+
+def _make_smac_target(
+    estimator_builder: Callable[[Dict[str, Any], int], Any],
+    X,
+    y,
+    inner_splits: int,
+    inner_repeats: int,
+    metric: str,
+    cv_workers: int,
+):
+    """Build a picklable SMAC/BOHB target function.
+
+    Returns a ``functools.partial`` over the module-level
+    :func:`_smac_target_function`. Using ``partial`` (rather than a closure or a
+    callable instance) keeps the target both picklable for dask workers and
+    introspectable by SMAC, which special-cases ``partial`` when reading the
+    target's ``__code__`` metadata.
+    """
+    return partial(
+        _smac_target_function,
+        estimator_builder=estimator_builder,
+        X=X,
+        y=y,
+        inner_splits=inner_splits,
+        inner_repeats=inner_repeats,
+        metric=metric,
+        cv_workers=cv_workers,
+    )
 
 
 def run_smac3(
@@ -537,7 +562,7 @@ def run_smac3(
     # cross-validation serial so the worker pools do not oversubscribe cores.
     effective_cv_workers = 1 if (n_workers and n_workers > 1) else cv_workers
 
-    objective = _SmacTargetFunction(
+    objective = _make_smac_target(
         estimator_builder, X, y, inner_splits, inner_repeats, metric, effective_cv_workers,
     )
 
@@ -594,7 +619,7 @@ def run_bohb(
     # Parallel (dask) trials must not also fan out CV folds onto threads.
     effective_cv_workers = 1 if (n_workers and n_workers > 1) else cv_workers
 
-    objective = _SmacTargetFunction(
+    objective = _make_smac_target(
         estimator_builder, X, y, inner_splits, inner_repeats, metric, effective_cv_workers,
     )
 
@@ -1077,6 +1102,48 @@ def svc_builder(config: Dict[str, Any], seed: int):
             kernel=config['kernel'],
             probability=False,
             random_state=seed,
+        ))
+    ])
+
+
+def cuml_svc_builder(config: Dict[str, Any], seed: int):
+    """GPU SVC builder backed by RAPIDS cuML (drop-in for :func:`svc_builder`).
+
+    This is an OPTIONAL alternative for users with a CUDA GPU and a RAPIDS
+    install. It mirrors the ``(config, seed) -> sklearn-compatible estimator``
+    contract so it can be passed as ``estimator_builder`` to the benchmark
+    drivers (e.g. ``nested_cv_benchmark(..., estimator_builder=cuml_svc_builder)``).
+
+    Caveats:
+      * Requires ``cuml`` (RAPIDS) + a compatible CUDA toolkit. ``cuml`` is NOT
+        a project dependency and is imported lazily here; if it is missing this
+        raises a clear ``ImportError``.
+      * A 2 GB card (e.g. T400) limits problem size: cuML SVC holds the kernel
+        working set on-device, so very large/high-dimensional folds may OOM.
+        It is most useful for the larger datasets (e.g. letter_recognition,
+        magic_gamma_telescope) where the GPU kernel solver outpaces libsvm; for
+        small datasets the host<->device transfer overhead can make it slower
+        than the CPU :func:`svc_builder`.
+      * ``StandardScaler`` runs on CPU (numpy); only the SVM fit/predict is on
+        GPU. cuML SVC is deterministic, so ``seed`` is accepted but unused.
+    """
+    try:
+        from cuml.svm import SVC as cuSVC
+    except ImportError as exc:  # pragma: no cover - optional GPU dependency
+        raise ImportError(
+            'cuml_svc_builder requires RAPIDS cuML (cuml.svm.SVC). Install RAPIDS '
+            'for your CUDA version (https://docs.rapids.ai/install) or use the CPU '
+            'svc_builder instead.'
+        ) from exc
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import StandardScaler
+    return Pipeline([
+        ('scaler', StandardScaler()),
+        ('svc', cuSVC(
+            C=float(config['C']),
+            gamma=float(config['gamma']),
+            kernel=config['kernel'],
+            probability=False,
         ))
     ])
 

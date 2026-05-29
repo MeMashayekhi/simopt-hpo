@@ -698,6 +698,7 @@ def main(
             label=dataset_label,
             output_dir=output_dir,
             cv_workers=cv_workers,
+            smac_n_workers=smac_n_workers,
             smac_walltime_limit=smac_walltime_limit,
             smac_trial_walltime_limit=smac_trial_walltime_limit,
         )
@@ -765,6 +766,7 @@ def main(
             label=dataset_label,
             output_dir=output_dir,
             cv_workers=cv_workers,
+            smac_n_workers=smac_n_workers,
             smac_walltime_limit=smac_walltime_limit,
             smac_trial_walltime_limit=smac_trial_walltime_limit,
         )
@@ -992,6 +994,7 @@ if __name__ == '__main__':
         parallel_cv=args.parallel_cv,
         dataset_workers_override=args.dataset_workers,
         cv_workers_override=args.cv_workers,
+        smac_n_workers=args.smac_n_workers,
         smac_walltime_limit=args.smac_walltime_limit,
         smac_trial_walltime_limit=args.smac_trial_walltime_limit,
     )
