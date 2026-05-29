@@ -417,6 +417,98 @@ def _search_space_to_configspace(space: SearchSpace, seed: int):
     return cs
 
 
+def _history_from_runhistory(runhistory, action: str, include_budget: bool = False) -> Tuple[pd.DataFrame, float]:
+    """Rebuild a search-history frame from a SMAC RunHistory.
+
+    This is robust to parallel (dask) evaluation, where the target-function
+    closure runs in separate workers and cannot accumulate rows in-process.
+    """
+    records = []
+    for trial_key, trial_value in runhistory.items():
+        status_name = getattr(trial_value.status, 'name', str(trial_value.status)).upper()
+        if status_name != 'SUCCESS':
+            continue
+        cost = trial_value.cost
+        if isinstance(cost, (list, tuple)):
+            cost = cost[0]
+        config = runhistory.get_config(trial_key.config_id)
+        cfg = {k: _to_builtin(v) for k, v in config.get_dictionary().items()}
+        records.append({
+            'endtime': float(trial_value.endtime or 0.0),
+            'score_mean': -float(cost),
+            'budget': float(trial_key.budget) if trial_key.budget is not None else np.nan,
+            'config': json.dumps(cfg),
+        })
+
+    records.sort(key=lambda r: r['endtime'])
+    rows = []
+    best = -np.inf
+    for i, rec in enumerate(records, start=1):
+        best = max(best, rec['score_mean'])
+        row = {
+            'iter': i,
+            'action': action,
+            'score_mean': rec['score_mean'],
+            'score_std': np.nan,
+            'best_so_far': best,
+        }
+        if include_budget:
+            row['budget'] = rec['budget']
+        row['config'] = rec['config']
+        rows.append(row)
+    return pd.DataFrame(rows), (best if np.isfinite(best) else -np.inf)
+
+
+class _SmacTargetFunction:
+    """Top-level (picklable) SMAC/BOHB target function.
+
+    Defined at module scope rather than as a local closure so it can be
+    serialized to dask workers when SMAC evaluates trials in parallel
+    (``n_workers > 1``). SMAC pickles the target with the standard ``pickle``
+    module, which cannot serialize local closures, so a closure raises
+    ``PicklingError`` on the parallel path.
+
+    The call signature accepts an optional ``budget`` so the same object works
+    for both the single-fidelity (``HyperparameterOptimizationFacade``) and
+    multi-fidelity (``MultiFidelityFacade``/BOHB) facades. When ``budget`` is
+    provided it is interpreted as the number of CV repeats for that trial.
+    """
+
+    def __init__(
+        self,
+        estimator_builder: Callable[[Dict[str, Any], int], Any],
+        X,
+        y,
+        inner_splits: int,
+        inner_repeats: int,
+        metric: str,
+        cv_workers: int,
+    ) -> None:
+        self.estimator_builder = estimator_builder
+        self.X = X
+        self.y = y
+        self.inner_splits = inner_splits
+        self.inner_repeats = max(1, int(inner_repeats))
+        self.metric = metric
+        self.cv_workers = cv_workers
+
+    def __call__(self, config, seed: int = 0, budget: float | None = None) -> float:
+        cfg = {k: _to_builtin(v) for k, v in config.items()}
+        repeats = max(1, int(round(budget))) if budget is not None else self.inner_repeats
+        mean_score, _, _ = crossval_score(
+            self.estimator_builder,
+            cfg,
+            self.X,
+            self.y,
+            n_splits=self.inner_splits,
+            repeats=repeats,
+            base_seed=seed,
+            metric=self.metric,
+            cv_workers=self.cv_workers,
+        )
+        return -mean_score
+
+
 def run_smac3(
     estimator_builder: Callable[[Dict[str, Any], int], Any],
     space: SearchSpace,
@@ -430,6 +522,9 @@ def run_smac3(
     output_root: Optional[Path] = None,
     run_name: Optional[str] = None,
     cv_workers: int = 1,
+    n_workers: int = 1,
+    walltime_limit: Optional[float] = None,
+    trial_walltime_limit: Optional[float] = None,
 ) -> SearchResult:
     try:
         from smac import HyperparameterOptimizationFacade, Scenario
@@ -438,39 +533,25 @@ def run_smac3(
         from smac.scenario.scenario import Scenario
 
     cs = _search_space_to_configspace(space, seed=seed)
-    rows = []
-    best_score = -np.inf
+    # When SMAC evaluates trials in parallel (dask workers), keep each trial's
+    # cross-validation serial so the worker pools do not oversubscribe cores.
+    effective_cv_workers = 1 if (n_workers and n_workers > 1) else cv_workers
 
-    def objective(config, seed: int = 0):
-        nonlocal best_score
-        cfg = {k: _to_builtin(v) for k, v in config.items()}
-        mean_score, std_score, _ = crossval_score(
-            estimator_builder,
-            cfg,
-            X,
-            y,
-            n_splits=inner_splits,
-            repeats=inner_repeats,
-            base_seed=seed,
-            metric=metric,
-            cv_workers=cv_workers,
-        )
-        best_score = max(best_score, mean_score)
-        rows.append({
-            'iter': len(rows) + 1,
-            'action': 'SMAC3',
-            'score_mean': mean_score,
-            'score_std': std_score,
-            'best_so_far': best_score,
-            'config': json.dumps(cfg),
-        })
-        return -mean_score
+    objective = _SmacTargetFunction(
+        estimator_builder, X, y, inner_splits, inner_repeats, metric, effective_cv_workers,
+    )
 
     scenario_kwargs = {
         'deterministic': False,
         'n_trials': n_iter,
         'seed': seed,
     }
+    if n_workers and n_workers > 1:
+        scenario_kwargs['n_workers'] = int(n_workers)
+    if walltime_limit is not None:
+        scenario_kwargs['walltime_limit'] = float(walltime_limit)
+    if trial_walltime_limit is not None:
+        scenario_kwargs['trial_walltime_limit'] = float(trial_walltime_limit)
     if output_root is not None:
         output_root.mkdir(parents=True, exist_ok=True)
         target = _slugify(run_name or f'smac3_seed_{seed}')
@@ -478,8 +559,11 @@ def run_smac3(
     scenario = Scenario(cs, **scenario_kwargs)
     fac = HyperparameterOptimizationFacade(scenario, objective, overwrite=True)
     incumbent = fac.optimize()
-    best_config = {k: _to_builtin(v) for k, v in incumbent.items()}
-    return SearchResult(best_config=best_config, best_score=best_score, history=pd.DataFrame(rows))
+    if isinstance(incumbent, list):
+        incumbent = incumbent[0]
+    history, best_score = _history_from_runhistory(fac.runhistory, 'SMAC3')
+    best_config = {k: _to_builtin(v) for k, v in incumbent.get_dictionary().items()}
+    return SearchResult(best_config=best_config, best_score=best_score, history=history)
 
 
 def run_bohb(
@@ -495,6 +579,9 @@ def run_bohb(
     output_root: Optional[Path] = None,
     run_name: Optional[str] = None,
     cv_workers: int = 1,
+    n_workers: int = 1,
+    walltime_limit: Optional[float] = None,
+    trial_walltime_limit: Optional[float] = None,
 ) -> SearchResult:
     try:
         from smac import MultiFidelityFacade, Scenario
@@ -503,36 +590,13 @@ def run_bohb(
         from smac.scenario.scenario import Scenario
 
     cs = _search_space_to_configspace(space, seed=seed)
-    rows = []
-    best_score = -np.inf
     max_budget = max(1, int(inner_repeats))
+    # Parallel (dask) trials must not also fan out CV folds onto threads.
+    effective_cv_workers = 1 if (n_workers and n_workers > 1) else cv_workers
 
-    def objective(config, seed: int = 0, budget: float | None = None):
-        nonlocal best_score
-        cfg = {k: _to_builtin(v) for k, v in config.items()}
-        repeats = max(1, int(round(budget))) if budget is not None else max_budget
-        mean_score, std_score, _ = crossval_score(
-            estimator_builder,
-            cfg,
-            X,
-            y,
-            n_splits=inner_splits,
-            repeats=repeats,
-            base_seed=seed,
-            metric=metric,
-            cv_workers=cv_workers,
-        )
-        best_score = max(best_score, mean_score)
-        rows.append({
-            'iter': len(rows) + 1,
-            'action': 'BOHB',
-            'score_mean': mean_score,
-            'score_std': std_score,
-            'best_so_far': best_score,
-            'budget': float(budget) if budget is not None else np.nan,
-            'config': json.dumps(cfg),
-        })
-        return -mean_score
+    objective = _SmacTargetFunction(
+        estimator_builder, X, y, inner_splits, inner_repeats, metric, effective_cv_workers,
+    )
 
     scenario_kwargs = {
         'deterministic': False,
@@ -541,6 +605,12 @@ def run_bohb(
         'min_budget': 1,
         'max_budget': max_budget,
     }
+    if n_workers and n_workers > 1:
+        scenario_kwargs['n_workers'] = int(n_workers)
+    if walltime_limit is not None:
+        scenario_kwargs['walltime_limit'] = float(walltime_limit)
+    if trial_walltime_limit is not None:
+        scenario_kwargs['trial_walltime_limit'] = float(trial_walltime_limit)
     if output_root is not None:
         output_root.mkdir(parents=True, exist_ok=True)
         target = _slugify(run_name or f'bohb_seed_{seed}')
@@ -548,8 +618,11 @@ def run_bohb(
     scenario = Scenario(cs, **scenario_kwargs)
     fac = MultiFidelityFacade(scenario, objective, overwrite=True)
     incumbent = fac.optimize()
-    best_config = {k: _to_builtin(v) for k, v in incumbent.items()}
-    return SearchResult(best_config=best_config, best_score=best_score, history=pd.DataFrame(rows))
+    if isinstance(incumbent, list):
+        incumbent = incumbent[0]
+    history, best_score = _history_from_runhistory(fac.runhistory, 'BOHB', include_budget=True)
+    best_config = {k: _to_builtin(v) for k, v in incumbent.get_dictionary().items()}
+    return SearchResult(best_config=best_config, best_score=best_score, history=history)
 
 
 def run_dehb(
@@ -644,6 +717,9 @@ def run_search_method(
     run_name: Optional[str] = None,
     adaptive_p0_global: Optional[float] = None,
     cv_workers: int = 1,
+    smac_n_workers: Optional[int] = None,
+    smac_walltime_limit: Optional[float] = None,
+    smac_trial_walltime_limit: Optional[float] = None,
 ) -> SearchResult:
     if method == 'adaptive_ashet':
         p0 = None
@@ -708,6 +784,9 @@ def run_search_method(
             output_root=smac_output_root,
             run_name=run_name,
             cv_workers=cv_workers,
+            n_workers=(smac_n_workers if smac_n_workers is not None else 1),
+            walltime_limit=smac_walltime_limit,
+            trial_walltime_limit=smac_trial_walltime_limit,
         )
     if method == 'bohb':
         return run_bohb(
@@ -723,6 +802,9 @@ def run_search_method(
             output_root=smac_output_root,
             run_name=run_name,
             cv_workers=cv_workers,
+            n_workers=(smac_n_workers if smac_n_workers is not None else 1),
+            walltime_limit=smac_walltime_limit,
+            trial_walltime_limit=smac_trial_walltime_limit,
         )
     if method == 'dehb':
         return run_dehb(
@@ -756,6 +838,9 @@ def nested_cv_benchmark(
     output_dir: Optional[Path] = None,
     adaptive_p0_global: Optional[float] = None,
     cv_workers: int = 1,
+    smac_n_workers: Optional[int] = None,
+    smac_walltime_limit: Optional[float] = None,
+    smac_trial_walltime_limit: Optional[float] = None,
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
     outer = StratifiedKFold(n_splits=outer_splits, shuffle=True, random_state=seed)
     smac_output_root = (output_dir / 'checkpoints' / 'smac3_output') if output_dir is not None else None
@@ -816,6 +901,9 @@ def nested_cv_benchmark(
                 run_name=f'{label}__nested_fold_{fold_id}__{method}',
                 adaptive_p0_global=adaptive_p0_global,
                 cv_workers=cv_workers,
+                smac_n_workers=smac_n_workers,
+                smac_walltime_limit=smac_walltime_limit,
+                smac_trial_walltime_limit=smac_trial_walltime_limit,
             )
             est = estimator_builder(res.best_config, seed + 9000 + fold_id)
             est.fit(Xtr, ytr)
@@ -867,6 +955,9 @@ def repeated_holdout_benchmark(
     output_dir: Optional[Path] = None,
     adaptive_p0_global: Optional[float] = None,
     cv_workers: int = 1,
+    smac_n_workers: Optional[int] = None,
+    smac_walltime_limit: Optional[float] = None,
+    smac_trial_walltime_limit: Optional[float] = None,
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
     splitter = StratifiedShuffleSplit(n_splits=n_repeats, test_size=test_size, random_state=seed)
     smac_output_root = (output_dir / 'checkpoints' / 'smac3_output') if output_dir is not None else None
@@ -927,6 +1018,9 @@ def repeated_holdout_benchmark(
                 run_name=f'{label}__holdout_repeat_{rep}__{method}',
                 adaptive_p0_global=adaptive_p0_global,
                 cv_workers=cv_workers,
+                smac_n_workers=smac_n_workers,
+                smac_walltime_limit=smac_walltime_limit,
+                smac_trial_walltime_limit=smac_trial_walltime_limit,
             )
             est = estimator_builder(res.best_config, seed + 11000 + rep)
             est.fit(Xtr, ytr)

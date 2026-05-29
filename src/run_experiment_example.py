@@ -9,6 +9,13 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
+# Pin BLAS/OpenMP threads to 1 *before* importing numpy/scikit-learn so that
+# parallelism comes from the dataset/CV/SMAC worker pools rather than nested
+# BLAS threads. Without this, each model fit can spawn its own thread pool and
+# oversubscribe the cores, which slows the whole benchmark down.
+for _blas_var in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS'):
+    os.environ.setdefault(_blas_var, '1')
+
 import numpy as np
 import pandas as pd
 from sklearn.datasets import fetch_openml
@@ -102,6 +109,27 @@ PROFILE_DEFAULTS = {
         'mlp_seed': 123,
         'mlp_metric': 'balanced_accuracy',
     },
+    'comprehensive_fast': {
+        # Same method set and validation design as 'comprehensive', but with a
+        # lighter inner budget so the expensive optimizers (SMAC3/BOHB) finish
+        # in hours rather than days. Use this for iteration; switch back to
+        # 'comprehensive' for the final manuscript numbers.
+        'methods': COMPREHENSIVE_METHODS,
+        'datasets': ALL_DATASET_LABELS,
+        'svc_outer_splits': 5,
+        'svc_inner_splits': 3,
+        'svc_n_iter': 60,
+        'svc_inner_repeats': 1,
+        'svc_seed': 42,
+        'svc_metric': 'balanced_accuracy',
+        'mlp_n_repeats': 5,
+        'mlp_test_size': 0.2,
+        'mlp_inner_splits': 3,
+        'mlp_n_iter': 50,
+        'mlp_inner_repeats': 1,
+        'mlp_seed': 123,
+        'mlp_metric': 'balanced_accuracy',
+    },
 }
 
 DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parents[1] / 'output'
@@ -109,7 +137,6 @@ DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parents[1] / 'output'
 
 def _slugify(text: str) -> str:
     return re.sub(r'[^A-Za-z0-9_.-]+', '_', text).strip('_')
-
 
 def _write_csv_atomic(frame: pd.DataFrame, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -166,7 +193,22 @@ def _write_phase_checkpoint_snapshot(
 
 
 def _order_methods(methods: list[str]) -> list[str]:
-    return list(dict.fromkeys(methods))
+    # Deduplicate (preserving first occurrence) and then schedule the most
+    # expensive optimizers first. Within each per-dataset worker thread the
+    # method loop runs sequentially, so running SMAC3/BOHB first keeps the
+    # dataset-level worker pool saturated with heavy work early and leaves the
+    # cheap methods (random/adaptive) for the straggler tail. This avoids the
+    # late-run CPU drop caused by a single slow SMAC3 dataset finishing alone.
+    cost_rank = {
+        'smac3': 0,
+        'bohb': 1,
+        'dehb': 2,
+        'optuna_tpe': 3,
+        'adaptive_ashet': 4,
+        'random_search': 5,
+    }
+    deduped = list(dict.fromkeys(methods))
+    return sorted(deduped, key=lambda m: cost_rank.get(m, 99))
 
 
 def _migrate_legacy_smac_output(output_dir: Path) -> None:
@@ -321,6 +363,31 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=int,
         default=None,
         help='Optional override for parallel cross-validation workers per dataset task.',
+    )
+    parser.add_argument(
+        '--smac-walltime-limit',
+        type=float,
+        default=None,
+        help='Optional wall-clock cap (seconds) for each SMAC3/BOHB optimization run '
+             '(per outer fold / holdout repeat). Bounds total runtime; SMAC returns its '
+             'best-so-far configuration when the limit is reached.',
+    )
+    parser.add_argument(
+        '--smac-trial-walltime-limit',
+        type=float,
+        default=None,
+        help='Optional wall-clock cap (seconds) for a single SMAC3/BOHB trial evaluation. '
+             'Protects against pathological configurations that train very slowly.',
+    )
+    parser.add_argument(
+        '--smac-n-workers',
+        type=int,
+        default=None,
+        help='Optional number of parallel SMAC3/BOHB trial workers (dask). Default 1 '
+             '(serial trials; CV folds still parallelize via --cv-workers). Values > 1 '
+             'enable SMAC dask parallelism and are best for single-dataset deep runs; '
+             'they add dask startup/teardown overhead and are not needed when many '
+             'datasets already run concurrently.',
     )
     parser.add_argument(
         '--plot-results',
@@ -512,6 +579,11 @@ def _write_manifest(output_dir: Path, args: argparse.Namespace, log_file: Path) 
             'dataset_workers': args.dataset_workers,
             'cv_workers': args.cv_workers,
         },
+        'smac': {
+            'n_workers': args.smac_n_workers,
+            'walltime_limit': args.smac_walltime_limit,
+            'trial_walltime_limit': args.smac_trial_walltime_limit,
+        },
         'plotting': {
             'enabled': args.plot_results,
             'output_dir': str((args.plot_output_dir or (output_dir / 'plots')).resolve()),
@@ -576,6 +648,9 @@ def main(
     parallel_cv: bool = True,
     dataset_workers_override: int | None = None,
     cv_workers_override: int | None = None,
+    smac_n_workers: int | None = None,
+    smac_walltime_limit: float | None = None,
+    smac_trial_walltime_limit: float | None = None,
 ) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     (output_dir / 'checkpoints').mkdir(parents=True, exist_ok=True)
@@ -623,6 +698,8 @@ def main(
             label=dataset_label,
             output_dir=output_dir,
             cv_workers=cv_workers,
+            smac_walltime_limit=smac_walltime_limit,
+            smac_trial_walltime_limit=smac_trial_walltime_limit,
         )
         log.info(f"Nested-CV benchmark complete for {dataset_label}. Rows in results: {len(results)}")
         return dataset_label, results, history
@@ -688,6 +765,8 @@ def main(
             label=dataset_label,
             output_dir=output_dir,
             cv_workers=cv_workers,
+            smac_walltime_limit=smac_walltime_limit,
+            smac_trial_walltime_limit=smac_trial_walltime_limit,
         )
         log.info(f"Repeated-holdout benchmark complete for {dataset_label}. Rows in results: {len(results2)}")
         return dataset_label, results2, history2
@@ -777,6 +856,8 @@ def main(
                     output_dir=output_dir,
                     adaptive_p0_global=global_p0,
                     cv_workers=cv_workers,
+                    smac_walltime_limit=smac_walltime_limit,
+                    smac_trial_walltime_limit=smac_trial_walltime_limit,
                 )
             else:
                 results_ab, history_ab = repeated_holdout_benchmark(
@@ -796,6 +877,8 @@ def main(
                     output_dir=output_dir,
                     adaptive_p0_global=global_p0,
                     cv_workers=cv_workers,
+                    smac_walltime_limit=smac_walltime_limit,
+                    smac_trial_walltime_limit=smac_trial_walltime_limit,
                 )
             results_ab = results_ab.copy()
             history_ab = history_ab.copy()
@@ -909,4 +992,6 @@ if __name__ == '__main__':
         parallel_cv=args.parallel_cv,
         dataset_workers_override=args.dataset_workers,
         cv_workers_override=args.cv_workers,
+        smac_walltime_limit=args.smac_walltime_limit,
+        smac_trial_walltime_limit=args.smac_trial_walltime_limit,
     )
