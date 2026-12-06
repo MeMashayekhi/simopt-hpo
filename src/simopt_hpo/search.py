@@ -3,8 +3,8 @@ import json
 import logging
 import math
 import re
-from concurrent.futures import ThreadPoolExecutor
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -15,11 +15,14 @@ import pandas as pd
 from sklearn.metrics import accuracy_score, balanced_accuracy_score
 from sklearn.model_selection import StratifiedKFold, StratifiedShuffleSplit
 
-try:
-    from .config import CategoricalParam, FloatParam, IntParam, SearchSpace
-except ImportError:
-    from config import CategoricalParam, FloatParam, IntParam, SearchSpace
-
+from .config import (  # noqa: F401  (MLP_SPACE/SVC_SPACE re-exported)
+    MLP_SPACE,
+    SVC_SPACE,
+    CategoricalParam,
+    FloatParam,
+    IntParam,
+    SearchSpace,
+)
 
 log = logging.getLogger(__name__)
 
@@ -265,7 +268,20 @@ def run_adaptive_ashet(
     elite_frac: float = 0.2,
     temperature: float = 0.2,
     cv_workers: int = 1,
+    floor_schedule: str = 'constant',
+    floor_scale: float = 0.1,
 ) -> SearchResult:
+    """Adaptive ASHET search.
+
+    ``floor_schedule`` controls the per-action probability floor:
+
+    * ``'constant'`` (default): ``p_t(a) >= min_prob`` for all t (original behaviour).
+    * ``'log'``: the decaying floor ``eps_t = min(0.2, floor_scale / log(t + 2))`` with the
+      simplex projection ``p_t(a) = eps_t + (1 - 4 eps_t) * p~_t(a)``. Here
+      ``eps_t -> 0`` while ``sum_t eps_t = infinity``.
+    """
+    if floor_schedule not in ('constant', 'log'):
+        raise ValueError("floor_schedule must be 'constant' or 'log'")
     if p0 is None:
         p0 = {'G': 0.45, 'L': 0.20, 'R': 0.15, 'C': 0.20}
     rng = np.random.default_rng(seed)
@@ -325,8 +341,12 @@ def run_adaptive_ashet(
         utility = utility - utility.max()
         raw = np.exp(utility / max(temperature, 1e-6))
         raw = raw / raw.sum()
-        raw = np.maximum(raw, min_prob)
-        raw = raw / raw.sum()
+        if floor_schedule == 'log':
+            eps = min(0.2, floor_scale / math.log(t + 2))
+            raw = eps + (1.0 - 4.0 * eps) * raw
+        else:
+            raw = np.maximum(raw, min_prob)
+            raw = raw / raw.sum()
         probs = {a: float(raw[i]) for i, a in enumerate(['G', 'L', 'R', 'C'])}
 
         rows.append({
@@ -1100,7 +1120,6 @@ def svc_builder(config: Dict[str, Any], seed: int):
             C=float(config['C']),
             gamma=float(config['gamma']),
             kernel=config['kernel'],
-            probability=False,
             random_state=seed,
         ))
     ])
@@ -1143,7 +1162,6 @@ def cuml_svc_builder(config: Dict[str, Any], seed: int):
             C=float(config['C']),
             gamma=float(config['gamma']),
             kernel=config['kernel'],
-            probability=False,
         ))
     ])
 
@@ -1167,10 +1185,3 @@ def mlp_builder(config: Dict[str, Any], seed: int):
             random_state=seed,
         ))
     ])
-
-
-# SVC_SPACE and MLP_SPACE are defined in config.py — import from there.
-try:
-    from .config import MLP_SPACE as MLP_SPACE, SVC_SPACE as SVC_SPACE  # noqa: E402, F401 (re-export)
-except ImportError:
-    from config import MLP_SPACE as MLP_SPACE, SVC_SPACE as SVC_SPACE  # noqa: E402, F401 (re-export)

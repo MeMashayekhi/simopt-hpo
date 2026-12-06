@@ -1,12 +1,46 @@
-"""ashet package
+"""simopt-hpo: simulation-optimization hyperparameter search for noisy objectives.
 
-Minimal package file so the project can be installed by Poetry.
+Implements adaptive ASHET (Adaptive Simulation-optimization Hyperparameter
+Exploration-exploitation Tradeoff), which adaptively reallocates search effort among
+global, local, refinement and choice-set actions while keeping every action's
+probability above a floor, plus a nested-CV benchmark harness.
 """
 
-__all__ = ["__version__"]
+from .config import (
+    MLP_SPACE,
+    SVC_SPACE,
+    CategoricalParam,
+    FloatParam,
+    IntParam,
+    SearchSpace,
+)
+from .search import (
+    SearchResult,
+    mlp_builder,
+    nested_cv_benchmark,
+    repeated_holdout_benchmark,
+    run_adaptive_ashet,
+    run_random_search,
+    summarize_results,
+    svc_builder,
+)
 
 __version__ = "0.1.0"
 
-def hello() -> str:
-    """Return a short greeting for sanity checks."""
-    return "ashet: hello"
+__all__ = [
+    "CategoricalParam",
+    "FloatParam",
+    "IntParam",
+    "MLP_SPACE",
+    "SVC_SPACE",
+    "SearchResult",
+    "SearchSpace",
+    "__version__",
+    "mlp_builder",
+    "nested_cv_benchmark",
+    "repeated_holdout_benchmark",
+    "run_adaptive_ashet",
+    "run_random_search",
+    "summarize_results",
+    "svc_builder",
+]

@@ -21,26 +21,15 @@ import pandas as pd
 from sklearn.datasets import fetch_openml
 from sklearn.preprocessing import LabelEncoder
 
-try:
-    from .config import MLP_SPACE, SVC_SPACE
-    from .hpo_validation_suite import (
-        nested_cv_benchmark,
-        repeated_holdout_benchmark,
-        summarize_results,
-        svc_builder,
-        mlp_builder,
-    )
-    from .plot_results import generate_plots
-except ImportError:
-    from config import MLP_SPACE, SVC_SPACE
-    from hpo_validation_suite import (
-        nested_cv_benchmark,
-        repeated_holdout_benchmark,
-        summarize_results,
-        svc_builder,
-        mlp_builder,
-    )
-    from plot_results import generate_plots
+from simopt_hpo.config import MLP_SPACE, SVC_SPACE
+from simopt_hpo.search import (
+    mlp_builder,
+    nested_cv_benchmark,
+    repeated_holdout_benchmark,
+    summarize_results,
+    svc_builder,
+)
+from plot_results import generate_plots
 
 log = logging.getLogger(__name__)
 
@@ -501,7 +490,7 @@ def _ensure_optional_dependencies(methods: list[str]) -> None:
     if missing:
         joined = '; '.join(missing)
         raise ModuleNotFoundError(
-            f'Missing optional optimizer dependencies: {joined}. Install base dependencies via poetry install; install DEHB manually only if you plan to run method dehb.'
+            f'Missing optional optimizer dependencies: {joined}. Install them with `uv sync --extra benchmarks`.'
         )
 
 

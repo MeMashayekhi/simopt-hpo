@@ -1,167 +1,65 @@
-# HPO validation suite
+# simopt-hpo
 
-This script provides a working experiment harness for the revised paper.
+Simulation-optimization hyperparameter search for **noisy** objectives.
 
-Included:
-- Adaptive ASHET with four actions: global, local, refine, and choice search.
-- Nested cross-validation for small/medium tabular tasks.
-- Repeated stratified holdout for heavier models.
-- Built-in examples for SVC and MLPClassifier.
-- Baselines: Random Search, Optuna TPE, SMAC3, BOHB, and DEHB.
-- Automated loading of all 12 tabular datasets listed in the manuscript methodology.
+Validation loss of a model depends on random data splits and stochastic training, so
+hyperparameter optimization (HPO) is a noisy problem. `simopt-hpo` treats it as a
+simulation-optimization problem and implements **adaptive ASHET** (Adaptive
+Simulation-optimization Hyperparameter Exploration-exploitation Tradeoff). The search
+adaptively reallocates effort among four actions (global, local, incumbent refinement and
+choice-set search) using online performance feedback, while every action keeps a
+probability floor so that the convergence conditions of the simulation-optimization
+formulation continue to hold.
 
-Main functions:
-- `nested_cv_benchmark(...)`
-- `repeated_holdout_benchmark(...)`
-- `run_adaptive_ashet(...)`
-- `run_random_search(...)`
-- `run_optuna_tpe(...)`
-- `run_smac3(...)`
-- `run_bohb(...)`
-- `run_dehb(...)`
+The package also contains a nested cross-validation / repeated-holdout benchmark harness
+and baselines (Random Search, Optuna/TPE, SMAC3, BOHB, DEHB).
 
-How to run the example:
-- Install dependencies from the repository root:
+## Install
 
 ```bash
-poetry install
+pip install simopt-hpo                 # core: numpy, pandas, scikit-learn
+pip install "simopt-hpo[baselines]"    # + Optuna, SMAC3 for baseline comparisons
 ```
 
-- Run the default example benchmark:
+With uv: `uv add simopt-hpo`.
+
+## Quick start
+
+```python
+from sklearn.datasets import load_breast_cancer
+from simopt_hpo import SVC_SPACE, run_adaptive_ashet, svc_builder
+
+X, y = load_breast_cancer(return_X_y=True)
+result = run_adaptive_ashet(svc_builder, SVC_SPACE, X, y, n_iter=40, seed=0)
+print(result.best_config, result.best_score)
+print(result.history.tail())   # per-iteration actions and action probabilities
+```
+
+Define your own search space with `SearchSpace`, `FloatParam`, `IntParam` and
+`CategoricalParam`, and pass any `builder(config, seed) -> sklearn-style estimator`.
+
+`floor_schedule='log'` uses the decaying floor `eps_t = min(0.2, floor_scale / log(t + 2))`
+with the simplex projection `p_t(a) = eps_t + (1 - 4 eps_t) p~_t(a)`; the default
+`'constant'` keeps `p_t(a) >= min_prob`.
+
+## Reproducing the paper experiments
+
+See [benchmarks/README.md](benchmarks/README.md). Benchmark datasets are fetched from
+OpenML at run time and are not distributed with this package.
+
+## Development
 
 ```bash
-poetry run python -m ashet.run_experiment_example
+uv sync
+uv run pytest
+uv run ruff check src tests
 ```
 
-This default run now uses the `comprehensive` preset, evaluates all 12 datasets, and generates plots automatically.
+## Citing
 
-- Run the more thorough comparison with all methods:
+See [CITATION.cff](CITATION.cff). Please cite the software (Zenodo DOI) and the
+accompanying paper.
 
-```bash
-poetry run python -m ashet.run_experiment_example --preset comprehensive
-```
+## License
 
-- Write outputs to a custom directory if you do not want to use the default output path:
-
-Use a real writable directory here, not the literal placeholder text. From the repo root, `./output` is a safe example:
-
-```bash
-poetry run python -m ashet.run_experiment_example \
-	--output-dir ./output
-```
-
-- Generate plots in the same run:
-
-```bash
-poetry run python -m ashet.run_experiment_example \
-	--preset comprehensive \
-	--plot-results
-```
-
-- Skip automatic plot generation if you only want the CSV outputs:
-
-```bash
-poetry run python -m ashet.run_experiment_example --no-plot-results
-```
-
-- Or generate plots later from the saved CSV files:
-
-```bash
-poetry run python -m ashet.plot_results --results-dir ./output
-```
-
-What gets written to the output directory:
-- `*_results.csv`: per-fold or per-repeat benchmark results.
-- `*_history.csv`: per-iteration search traces for each method.
-- `*_summary.csv`: aggregated mean and standard deviation summaries.
-- `adaptive_global_p0_ablation_results.csv`: adaptive-ASHET ablation sweep results over initial global-search probability.
-- `adaptive_global_p0_ablation_history.csv`: per-iteration traces for the ablation sweep.
-- `experiment.log`: run log with methods and benchmark settings.
-- `experiment_manifest.json`: machine-readable run configuration.
-- `plots/`: generated figures when plotting is enabled.
-
-Experiment presets and logging:
-- The example runner supports `--preset standard` and `--preset comprehensive`.
-- `standard` keeps the smaller demo budget.
-- `comprehensive` expands the search budget and uses all available methods by default.
-- `dehb` support is implemented in the runner, but DEHB is not installed by default via Poetry because of upstream NumPy compatibility constraints.
-- To use `dehb`, install it manually in a compatible environment, then include `--methods ... dehb`.
-- The bare `python -m ashet.run_experiment_example` command now defaults to `comprehensive` and writes plots unless you pass `--no-plot-results`.
-- Each run now writes `experiment.log` and `experiment_manifest.json` into the output directory so the exact methods and parameters are stored with the CSV outputs.
-- You can choose datasets with `--datasets`; the default is the full 12-dataset set:
-	`balance_scale banknote_authentication blood_transfusion climate contraceptive_method electricity_grid_stability letter_recognition magic_gamma_telescope seeds spambase wall_following_robot wholesale_customers`.
-
-Example comprehensive run:
-
-```bash
-python -m ashet.run_experiment_example --preset comprehensive
-```
-
-To generate plots automatically at the end of the run:
-
-```bash
-python -m ashet.run_experiment_example --preset comprehensive --plot-results
-```
-
-To disable plotting for a specific run:
-
-```bash
-python -m ashet.run_experiment_example --no-plot-results
-```
-
-You can still override any individual parameter on top of the preset, for example:
-
-```bash
-python -m ashet.run_experiment_example \
-	--preset comprehensive \
-	--plot-results \
-	--svc-n-iter 150 \
-	--mlp-n-iter 100
-```
-
-Useful plotting flags on the runner:
-- `--plot-results`
-- `--plot-output-dir ./plots`
-- `--plot-metric auto`, `test_accuracy`, or `test_balanced_accuracy`
-- `--plot-history-metric best_so_far` or `score_mean`
-- `--plot-format png`
-- `--run-global-ablation` / `--no-run-global-ablation`
-- `--ablation-global-p0 0.20 0.35 0.50 0.65 0.80`
-- `--ablation-model svc` or `mlp`
-
-Plotting experiment results:
-- Run the example benchmark first so the CSV files are written.
-- If you used the example script's default output directory, you can generate plots directly with:
-
-```bash
-python -m ashet.plot_results
-```
-
-- Or point explicitly to a results directory with:
-
-```bash
-python -m ashet.plot_results \
-	--results-dir /home/mehdi/OneDrive/Documents/ASHET/output \
-	--output-dir /home/mehdi/OneDrive/Documents/ASHET/output/plots
-```
-
-This creates:
-- `metric_by_dataset.png`: distribution of the chosen test metric for each method on each dataset.
-- `metric_heatmap.png`: mean metric value for each dataset/method pair.
-- `convergence_by_dataset.png`: average search progress across iterations for each dataset.
-- `friedman_<metric>.csv`: Friedman omnibus test summary across datasets.
-- `nemenyi_posthoc_<metric>.csv`: Nemenyi pairwise post-hoc comparisons.
-- `critical_difference_<metric>.png`: critical difference diagram for average method ranks.
-- `global_search_ablation_convergence.png` and `global_search_ablation_final_<metric>.png`: ablation figures when ablation CSVs are present.
-
-Useful flags:
-- `--metric test_accuracy` or `--metric test_balanced_accuracy`
-- `--history-metric best_so_far` or `--history-metric score_mean`
-- `--format png` to change the output file extension if needed
-- `--alpha 0.05` for Friedman/Nemenyi significance level
-
-Suggested next extension points:
-- Replace the current OpenML-only dataset loading with a local cached copy for fully offline reproducibility.
-- Replace the example spaces with your paper's exact search spaces.
-- Add HPOBench and YAHPO Gym benchmark drivers for the manuscript's benchmark section.
-
+MIT. See [LICENSE](LICENSE).
