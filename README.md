@@ -57,7 +57,8 @@ uv run ruff check src tests
 
 ## Citing
 
-See [CITATION.cff](CITATION.cff). Please cite the software (Zenodo DOI) and the
+See [CITATION.cff](CITATION.cff). Please cite the software
+([doi:10.5281/zenodo.24908333](https://doi.org/10.5281/zenodo.24908333)) and the
 accompanying paper.
 
 ## License

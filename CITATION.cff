@@ -8,5 +8,5 @@ repository-code: "https://github.com/MeMashayekhi/simopt-hpo"
 authors:
   - family-names: Mashayekhi
     given-names: Mehdi
-# After the first Zenodo release, add:  doi: 10.5281/zenodo.XXXXXXX
+doi: 10.5281/zenodo.24908333
 # After the arXiv paper is posted, add a preferred-citation block with its arXiv ID.
