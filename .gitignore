@@ -1,6 +1,6 @@
-# Ignore everything under docs except manuscript.tex
-/docs/*
-!/docs/manuscript.tex
+# Ignore everything under anuscript except manuscript.tex
+/manuscript
+!/anuscript/manuscript.tex
 
 # Python environments and caches
 .venv/
@@ -12,6 +12,3 @@ dist/
 build/
 *.egg-info/
 poetry.lock
-
-# Unpublished manuscript
-/nuscript/
