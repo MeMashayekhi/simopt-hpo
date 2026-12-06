@@ -1,6 +1,5 @@
 # Private manuscript - never commit
 /manuscript/
-/nuscript/
 
 # Python environments and caches
 .venv/
