@@ -1,6 +1,6 @@
-# Ignore everything under anuscript except manuscript.tex
-/manuscript
-!/anuscript/manuscript.tex
+# Private manuscript - never commit
+/manuscript/
+/nuscript/
 
 # Python environments and caches
 .venv/
