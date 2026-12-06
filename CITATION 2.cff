@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using the metadata below."
+title: "simopt-hpo: simulation-optimization hyperparameter search for noisy objectives"
+type: software
+version: 0.1.0
+license: MIT
+repository-code: "https://github.com/MeMashayekhi/simopt-hpo"
+authors:
+  - family-names: Mashayekhi
+    given-names: Mehdi
+doi: 10.5281/zenodo.24908333
+# After the arXiv paper is posted, add a preferred-citation block with its arXiv ID.

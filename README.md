@@ -44,7 +44,7 @@ with the simplex projection `p_t(a) = eps_t + (1 - 4 eps_t) p~_t(a)`; the defaul
 
 ## Reproducing the paper experiments
 
-See [benchmarks/README.md](benchmarks/README.md). Benchmark datasets are fetched from
+See [benchmarks/README.md](https://github.com/MeMashayekhi/simopt-hpo/blob/main/benchmarks/README.md). Benchmark datasets are fetched from
 OpenML at run time and are not distributed with this package.
 
 ## Development
@@ -57,10 +57,10 @@ uv run ruff check src tests
 
 ## Citing
 
-See [CITATION.cff](CITATION.cff). Please cite the software
+See [CITATION.cff](https://github.com/MeMashayekhi/simopt-hpo/blob/main/CITATION.cff). Please cite the software
 ([doi:10.5281/zenodo.24908333](https://doi.org/10.5281/zenodo.24908333)) and the
 accompanying paper.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/MeMashayekhi/simopt-hpo/blob/main/LICENSE).

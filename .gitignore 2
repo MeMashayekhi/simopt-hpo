@@ -1,0 +1,13 @@
+# Private manuscript - never commit
+/manuscript/
+
+# Python environments and caches
+.venv/
+smac3_output/
+output/
+__pycache__/
+*.py[cod]
+dist/
+build/
+*.egg-info/
+
