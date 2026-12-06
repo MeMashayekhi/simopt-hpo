@@ -27,6 +27,11 @@ dependencies = [
     "scikit-learn>=1.4",
 ]
 
+[project.urls]
+Homepage = "https://github.com/MeMashayekhi/simopt-hpo"
+Repository = "https://github.com/MeMashayekhi/simopt-hpo"
+Issues = "https://github.com/MeMashayekhi/simopt-hpo/issues"
+
 [project.optional-dependencies]
 baselines = ["optuna>=3.6", "ConfigSpace>=0.7", "smac>=2.1"]
 dehb = ["dehb"]

@@ -4,9 +4,9 @@ title: "simopt-hpo: simulation-optimization hyperparameter search for noisy obje
 type: software
 version: 0.1.0
 license: MIT
+repository-code: "https://github.com/MeMashayekhi/simopt-hpo"
 authors:
   - family-names: Mashayekhi
     given-names: Mehdi
 # After the first Zenodo release, add:  doi: 10.5281/zenodo.XXXXXXX
 # After the arXiv paper is posted, add a preferred-citation block with its arXiv ID.
-# repository-code: "https://github.com/<user>/simopt-hpo"
