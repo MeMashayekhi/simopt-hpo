@@ -11,3 +11,6 @@ dist/
 build/
 *.egg-info/
 
+
+# Private Claude Code instructions
+CLAUDE.md
