@@ -1,0 +1,21 @@
+name: Publish to PyPI
+on:
+  release:
+    types: [published]
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write   # lets PyPI verify this workflow, so no token is stored
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Check that the release tag matches the package version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: test "$TAG" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)"
+      - run: uv build
+      - run: uv publish --trusted-publishing always

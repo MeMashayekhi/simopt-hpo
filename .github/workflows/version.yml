@@ -1,0 +1,39 @@
+name: Bump version
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  bump:
+    # Pull requests from forks cannot be pushed to.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref }}
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v5
+      - name: Bump patch version if the branch has not raised it
+        env:
+          BASE: ${{ github.base_ref }}
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          base=$(git show "origin/$BASE:pyproject.toml" | sed -n 's/^version = "\(.*\)"/\1/p')
+          current=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)
+          highest=$(printf '%s\n%s\n' "$base" "$current" | sort -V | tail -n 1)
+          if [ "$current" != "$base" ] && [ "$highest" = "$current" ]; then
+            echo "Version already raised to $current"
+            exit 0
+          fi
+          uv version "$base" --no-sync
+          uv version --bump patch --no-sync
+          new=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)
+          sed -i "s/^version: .*/version: $new/" CITATION.cff
+          # Commit under the branch author's name so no bot is added as a contributor.
+          git config user.name "$(git log -1 --format=%an)"
+          git config user.email "$(git log -1 --format=%ae)"
+          git commit -m "Bump version to $new" pyproject.toml uv.lock CITATION.cff
+          git push origin "HEAD:$BRANCH"
