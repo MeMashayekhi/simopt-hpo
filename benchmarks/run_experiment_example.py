@@ -22,7 +22,7 @@ from sklearn.datasets import fetch_openml
 from sklearn.preprocessing import LabelEncoder
 
 from simopt_hpo.config import MLP_SPACE, SVC_SPACE
-from simopt_hpo.search import (
+from simopt_hpo.optimizers import (
     mlp_builder,
     nested_cv_benchmark,
     repeated_holdout_benchmark,
