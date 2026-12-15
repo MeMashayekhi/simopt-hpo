@@ -366,6 +366,209 @@ def run_adaptive_ashet(
     return SearchResult(best_config=best['config'], best_score=best['mean'], history=pd.DataFrame(rows))
 
 
+# ---------------------------------------------------------------------------
+# ASHET v2: shrinkage incumbent, surrogate-screened proposals, racing refinement
+# ---------------------------------------------------------------------------
+
+_ACTIONS = ('G', 'L', 'R', 'C')
+
+
+def _encode_config(space: SearchSpace, cfg: Dict[str, Any]) -> np.ndarray:
+    """Map a configuration to [0, 1]^d (log scale where declared, one-hot categoricals)."""
+    feats: List[float] = []
+    for k, spec in space.items():
+        v = cfg[k]
+        if isinstance(spec, FloatParam):
+            if spec.log:
+                lo, hi, x = np.log(spec.low), np.log(spec.high), np.log(float(v))
+            else:
+                lo, hi, x = float(spec.low), float(spec.high), float(v)
+            feats.append((x - lo) / (hi - lo) if hi > lo else 0.0)
+        elif isinstance(spec, IntParam):
+            feats.append((float(v) - spec.low) / max(1, spec.high - spec.low))
+        else:
+            feats.extend(1.0 if v == c else 0.0 for c in spec.choices)
+    return np.asarray(feats, dtype=float)
+
+
+def _posterior_means(archive: Dict[str, Dict[str, Any]], elite_frac: float) -> Dict[str, float]:
+    """Empirical-Bayes posterior means of mu(h), one value per archive entry.
+
+    Each evaluation of h contributes one block mean. The noise variance of a block
+    mean is estimated from configurations with repeated evaluations when there are
+    enough of them, otherwise from the within-evaluation fold variance. The normal
+    prior is fitted to the elite (the contenders, where the winner's curse acts).
+    As the number of evaluations of h grows the shrinkage vanishes, so the
+    posterior mean is a consistent estimator of mu(h).
+    """
+    keys = list(archive)
+    n = np.array([len(archive[k]['blocks']) for k in keys], dtype=float)
+    m = np.array([float(np.mean(archive[k]['blocks'])) for k in keys])
+    if len(keys) < 3:
+        return dict(zip(keys, m))
+
+    rep = [archive[k]['blocks'] for k in keys if len(archive[k]['blocks']) >= 2]
+    df = sum(len(b) - 1 for b in rep)
+    if df >= 3:
+        sigma2 = sum(float(np.var(b, ddof=1)) * (len(b) - 1) for b in rep) / df
+    else:
+        fold_var = [float(np.var(archive[k]['scores'])) for k in keys]
+        per_block = max(1, archive[keys[0]]['block_size'])
+        sigma2 = float(np.median(fold_var)) / per_block
+    sigma2 = max(sigma2, 1e-8)
+
+    order = np.argsort(-m)
+    n_elite = max(3, int(math.ceil(elite_frac * len(keys))))
+    elite = order[:n_elite]
+    mu0 = float(np.mean(m[elite]))
+    tau2 = max(float(np.var(m[elite])) - sigma2 / float(np.mean(n[elite])), sigma2 / 4.0, 1e-8)
+
+    w = tau2 / (tau2 + sigma2 / n)
+    post = w * m + (1.0 - w) * mu0
+    # Configurations far below the elite are not shrunk upward: the prior describes contenders only.
+    post = np.where(m < np.min(m[elite]), m, post)
+    return dict(zip(keys, post))
+
+
+def _surrogate_pick(
+    space: SearchSpace,
+    archive: Dict[str, Dict[str, Any]],
+    candidates: List[Dict[str, Any]],
+    rng: np.random.Generator,
+    kappa: float,
+) -> Dict[str, Any]:
+    """Pick the candidate with the highest extra-trees UCB (mean + kappa * between-tree std)."""
+    from sklearn.ensemble import ExtraTreesRegressor
+
+    keys = list(archive)
+    X = np.vstack([_encode_config(space, archive[k]['config']) for k in keys])
+    y = np.array([float(np.mean(archive[k]['blocks'])) for k in keys])
+    w = np.array([len(archive[k]['blocks']) for k in keys], dtype=float)
+    model = ExtraTreesRegressor(
+        n_estimators=48, min_samples_leaf=2, random_state=int(rng.integers(2**31 - 1)),
+    )
+    model.fit(X, y, sample_weight=w)
+    Xc = np.vstack([_encode_config(space, c) for c in candidates])
+    per_tree = np.stack([t.predict(Xc) for t in model.estimators_])
+    acq = per_tree.mean(axis=0) + kappa * per_tree.std(axis=0)
+    return candidates[int(np.argmax(acq))]
+
+
+def run_ashet_v2(
+    estimator_builder: Callable[[Dict[str, Any], int], Any],
+    space: SearchSpace,
+    X,
+    y,
+    n_iter: int = 40,
+    inner_splits: int = 3,
+    inner_repeats: int = 1,
+    seed: int = 0,
+    metric: str = 'accuracy',
+    min_prob: float = 0.05,
+    temperature: float = 0.25,
+    reward_window: int = 8,
+    burn_in: Optional[int] = None,
+    local_frac: float = 0.15,
+    elite_frac: float = 0.2,
+    uniform_global_prob: float = 0.3,
+    n_candidates: int = 128,
+    kappa: float = 1.0,
+    n_contenders: int = 3,
+    cv_workers: int = 1,
+) -> SearchResult:
+    """ASHET v2.
+
+    Same four actions and the same constant probability floor as
+    :func:`run_adaptive_ashet` (so every action is still selected infinitely often),
+    with four changes:
+
+    * the incumbent is the arg-max of an empirical-Bayes posterior mean, not of the raw mean;
+    * G, L and C draw ``n_candidates`` proposals from their region and evaluate the one an
+      extra-trees surrogate rates best; with probability ``uniform_global_prob`` G instead
+      evaluates a plain uniform draw, so every configuration keeps positive global mass;
+    * R re-evaluates the least-replicated of the ``n_contenders`` best configurations;
+    * rewards are binary and scale-free: a new configuration earns 1 if it enters the elite,
+      a refinement earns 1 if it changes the identity of the incumbent.
+    """
+    rng = np.random.default_rng(seed)
+    if burn_in is None:
+        burn_in = max(5, len(space) + 2)
+    archive: Dict[str, Dict[str, Any]] = {}
+    rewards = {a: deque([0.5], maxlen=reward_window) for a in _ACTIONS}
+    probs = np.full(4, 0.25)
+    rows = []
+    incumbent_key: Optional[str] = None
+    post: Dict[str, float] = {}
+
+    for t in range(1, n_iter + 1):
+        if len(archive) < burn_in:
+            action = 'G'
+        else:
+            action = _ACTIONS[int(rng.choice(4, p=probs))]
+
+        guided = len(archive) >= burn_in
+        if action == 'R':
+            contenders = sorted(post, key=post.get, reverse=True)[:n_contenders]
+            cfg = archive[min(contenders, key=lambda k: (len(archive[k]['blocks']), -post[k]))]['config']
+        elif action == 'L':
+            inc = archive[incumbent_key]['config']
+            cands = [sample_local(space, inc, rng, frac=local_frac) for _ in range(n_candidates)]
+            cfg = _surrogate_pick(space, archive, cands, rng, kappa)
+        elif action == 'C':
+            ranked = sorted(post, key=post.get, reverse=True)
+            m = max(2, int(np.ceil(elite_frac * len(ranked))))
+            choice_space = build_choice_space(space, [archive[k]['config'] for k in ranked[:m]])
+            cands = [sample_global(choice_space, rng) for _ in range(n_candidates)]
+            cfg = _surrogate_pick(space, archive, cands, rng, kappa)
+        elif guided and rng.random() >= uniform_global_prob:
+            cands = [sample_global(space, rng) for _ in range(n_candidates)]
+            cfg = _surrogate_pick(space, archive, cands, rng, kappa)
+        else:
+            cfg = sample_global(space, rng)
+
+        mean_score, std_score, fold_scores = crossval_score(
+            estimator_builder, cfg, X, y, inner_splits, inner_repeats,
+            seed + 2000 + t, metric, cv_workers,
+        )
+        key = config_to_key(cfg)
+        is_new = key not in archive
+        if is_new:
+            archive[key] = {'config': cfg, 'scores': [], 'blocks': [], 'block_size': len(fold_scores)}
+        archive[key]['scores'].extend(fold_scores)
+        archive[key]['blocks'].append(mean_score)
+
+        prev_incumbent = incumbent_key
+        post = _posterior_means(archive, elite_frac)
+        incumbent_key = max(post, key=post.get)
+
+        if len(archive) > burn_in or action != 'G':
+            if is_new:
+                n_elite = max(1, int(math.ceil(elite_frac * len(post))))
+                elite = set(sorted(post, key=post.get, reverse=True)[:n_elite])
+                reward = 1.0 if key in elite else 0.0
+            else:
+                reward = 1.0 if incumbent_key != prev_incumbent else 0.0
+            rewards[action].append(reward)
+
+        utility = np.array([np.mean(rewards[a]) for a in _ACTIONS])
+        raw = np.exp((utility - utility.max()) / max(temperature, 1e-6))
+        raw = np.maximum(raw / raw.sum(), min_prob)
+        probs = raw / raw.sum()
+
+        rows.append({
+            'iter': t,
+            'action': action,
+            'score_mean': mean_score,
+            'score_std': std_score,
+            'best_so_far': post[incumbent_key],
+            'pG': probs[0], 'pL': probs[1], 'pR': probs[2], 'pC': probs[3],
+            'config': json.dumps(cfg),
+        })
+
+    best = archive[incumbent_key]
+    return SearchResult(best_config=best['config'], best_score=post[incumbent_key], history=pd.DataFrame(rows))
+
+
 def run_optuna_tpe(
     estimator_builder: Callable[[Dict[str, Any], int], Any],
     space: SearchSpace,
@@ -787,6 +990,19 @@ def run_search_method(
             seed=seed,
             metric=metric,
             p0=p0,
+            cv_workers=cv_workers,
+        )
+    if method == 'ashet_v2':
+        return run_ashet_v2(
+            estimator_builder,
+            space,
+            X,
+            y,
+            n_iter=n_iter,
+            inner_splits=inner_splits,
+            inner_repeats=inner_repeats,
+            seed=seed,
+            metric=metric,
             cv_workers=cv_workers,
         )
     if method == 'random_search':
