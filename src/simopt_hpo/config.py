@@ -73,3 +73,40 @@ MLP_SPACE = SearchSpace(params={
     'alpha':              FloatParam(low=1e-6, high=1e-2, log=True),
     'activation':         CategoricalParam(choices=['relu', 'tanh']),
 })
+
+# Support vector regression: SVC_SPACE plus the width of the epsilon-insensitive tube
+# (on the standardized target scale).
+SVR_SPACE = SearchSpace(params={
+    **SVC_SPACE.params,
+    'epsilon': FloatParam(low=1e-3, high=1e0, log=True),
+})
+
+# Histogram gradient boosting (classifier and regressor share the space).
+GBM_SPACE = SearchSpace(params={
+    'learning_rate':     FloatParam(low=1e-2, high=3e-1, log=True),
+    'max_iter':          IntParam(low=50,  high=500),
+    'max_leaf_nodes':    IntParam(low=8,   high=128),
+    'min_samples_leaf':  IntParam(low=5,   high=100),
+    'l2_regularization': FloatParam(low=1e-6, high=1e1, log=True),
+    'max_features':      FloatParam(low=0.3, high=1.0),
+})
+
+TASKS = ('classification', 'regression', 'multitarget_regression', 'multilabel_classification')
+MODELS = ('svm', 'mlp', 'gbm')
+TASK_METRIC = {
+    'classification': 'balanced_accuracy',
+    'regression': 'r2',
+    'multitarget_regression': 'r2',
+    'multilabel_classification': 'multilabel_balanced_accuracy',
+}
+
+
+def search_space_for(model: str, task: str) -> SearchSpace:
+    """Search space of a model family for a task type."""
+    if model == 'svm':
+        return SVR_SPACE if task.endswith('regression') else SVC_SPACE
+    if model == 'mlp':
+        return MLP_SPACE
+    if model == 'gbm':
+        return GBM_SPACE
+    raise ValueError(f'Unknown model: {model!r}; expected one of {MODELS}')

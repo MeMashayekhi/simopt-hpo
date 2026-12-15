@@ -12,8 +12,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
-from sklearn.metrics import accuracy_score, balanced_accuracy_score
-from sklearn.model_selection import StratifiedKFold, StratifiedShuffleSplit
+from sklearn.metrics import accuracy_score, balanced_accuracy_score, r2_score
+from sklearn.model_selection import KFold, ShuffleSplit, StratifiedKFold, StratifiedShuffleSplit
 
 from .config import (  # noqa: F401  (MLP_SPACE/SVC_SPACE re-exported)
     MLP_SPACE,
@@ -163,6 +163,47 @@ def build_choice_space(space: SearchSpace, elite: List[Dict[str, Any]]) -> Searc
     return SearchSpace(params=out)
 
 
+SINGLE_LABEL_METRICS = ('accuracy', 'balanced_accuracy')
+METRICS = SINGLE_LABEL_METRICS + ('r2', 'multilabel_balanced_accuracy')
+
+
+def score_predictions(metric: str, y_true, y_pred) -> float:
+    """Score predictions with a metric in [0, 1] (higher is better).
+
+    ``'r2'`` is R^2 clipped at 0, averaged over targets for multi-target regression
+    (each target clipped first). ``'multilabel_balanced_accuracy'`` is balanced accuracy
+    averaged over the labels of a binary indicator matrix.
+    """
+    if metric == 'balanced_accuracy':
+        return float(balanced_accuracy_score(y_true, y_pred))
+    if metric == 'accuracy':
+        return float(accuracy_score(y_true, y_pred))
+    if metric == 'r2':
+        r2 = np.atleast_1d(r2_score(y_true, y_pred, multioutput='raw_values'))
+        return float(np.mean(np.clip(r2, 0.0, 1.0)))
+    if metric == 'multilabel_balanced_accuracy':
+        yt, yp = np.asarray(y_true), np.asarray(y_pred)
+        return float(np.mean([balanced_accuracy_score(yt[:, j], yp[:, j]) for j in range(yt.shape[1])]))
+    raise ValueError(f'Unknown metric: {metric!r}; expected one of {METRICS}')
+
+
+def _is_stratifiable(metric: str, y) -> bool:
+    return metric in SINGLE_LABEL_METRICS and np.ndim(y) == 1
+
+
+def _kfold(metric: str, y, n_splits: int, random_state: int):
+    cls = StratifiedKFold if _is_stratifiable(metric, y) else KFold
+    return cls(n_splits=n_splits, shuffle=True, random_state=random_state)
+
+
+def _test_scores(metric: str, y_true, y_pred) -> Dict[str, float]:
+    out = {'test_score': score_predictions(metric, y_true, y_pred)}
+    if metric in SINGLE_LABEL_METRICS:
+        out['test_accuracy'] = float(accuracy_score(y_true, y_pred))
+        out['test_balanced_accuracy'] = float(balanced_accuracy_score(y_true, y_pred))
+    return out
+
+
 def crossval_score(
     estimator_builder: Callable[[Dict[str, Any], int], Any],
     config: Dict[str, Any],
@@ -178,14 +219,12 @@ def crossval_score(
         est = estimator_builder(config, fold_seed)
         est.fit(X[tr], y[tr])
         pred = est.predict(X[va])
-        if metric == 'balanced_accuracy':
-            return float(balanced_accuracy_score(y[va], pred))
-        return float(accuracy_score(y[va], pred))
+        return score_predictions(metric, y[va], pred)
 
     scores = []
     tasks = []
     for r in range(repeats):
-        cv = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=base_seed + r)
+        cv = _kfold(metric, y, n_splits, base_seed + r)
         for fold_idx, (tr, va) in enumerate(cv.split(X, y), start=1):
             fold_seed = base_seed + (r * 1000) + fold_idx
             tasks.append((tr, va, fold_seed))
@@ -1103,7 +1142,7 @@ def nested_cv_benchmark(
     smac_walltime_limit: Optional[float] = None,
     smac_trial_walltime_limit: Optional[float] = None,
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
-    outer = StratifiedKFold(n_splits=outer_splits, shuffle=True, random_state=seed)
+    outer = _kfold(metric, y, outer_splits, seed)
     smac_output_root = (output_dir / 'checkpoints' / 'smac3_output') if output_dir is not None else None
     if smac_output_root is not None:
         smac_output_root.mkdir(parents=True, exist_ok=True)
@@ -1174,8 +1213,7 @@ def nested_cv_benchmark(
                 'fold': fold_id,
                 'method': method,
                 'inner_best_score': res.best_score,
-                'test_accuracy': float(accuracy_score(yte, pred)),
-                'test_balanced_accuracy': float(balanced_accuracy_score(yte, pred)),
+                **_test_scores(metric, yte, pred),
                 'best_config': json.dumps(res.best_config),
             })
             h = res.history.copy()
@@ -1188,8 +1226,7 @@ def nested_cv_benchmark(
             log.info(
                 f'Finished nested-CV run: dataset={label} | fold={fold_id} | method={method} | '
                 f'inner_best_score={res.best_score:.6f} | '
-                f'test_accuracy={all_rows[-1]["test_accuracy"]:.6f} | '
-                f'test_balanced_accuracy={all_rows[-1]["test_balanced_accuracy"]:.6f}'
+                f'test_score={all_rows[-1]["test_score"]:.6f}'
             )
 
             _persist_checkpoint_frames(all_rows, histories, checkpoint_results_path, checkpoint_history_path)
@@ -1220,7 +1257,8 @@ def repeated_holdout_benchmark(
     smac_walltime_limit: Optional[float] = None,
     smac_trial_walltime_limit: Optional[float] = None,
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
-    splitter = StratifiedShuffleSplit(n_splits=n_repeats, test_size=test_size, random_state=seed)
+    splitter_cls = StratifiedShuffleSplit if _is_stratifiable(metric, y) else ShuffleSplit
+    splitter = splitter_cls(n_splits=n_repeats, test_size=test_size, random_state=seed)
     smac_output_root = (output_dir / 'checkpoints' / 'smac3_output') if output_dir is not None else None
     if smac_output_root is not None:
         smac_output_root.mkdir(parents=True, exist_ok=True)
@@ -1291,8 +1329,7 @@ def repeated_holdout_benchmark(
                 'repeat': rep,
                 'method': method,
                 'inner_best_score': res.best_score,
-                'test_accuracy': float(accuracy_score(yte, pred)),
-                'test_balanced_accuracy': float(balanced_accuracy_score(yte, pred)),
+                **_test_scores(metric, yte, pred),
                 'best_config': json.dumps(res.best_config),
             })
             h = res.history.copy()
@@ -1305,8 +1342,7 @@ def repeated_holdout_benchmark(
             log.info(
                 f'Finished holdout run: dataset={label} | repeat={rep} | method={method} | '
                 f'inner_best_score={res.best_score:.6f} | '
-                f'test_accuracy={all_rows[-1]["test_accuracy"]:.6f} | '
-                f'test_balanced_accuracy={all_rows[-1]["test_balanced_accuracy"]:.6f}'
+                f'test_score={all_rows[-1]["test_score"]:.6f}'
             )
 
             _persist_checkpoint_frames(all_rows, histories, checkpoint_results_path, checkpoint_history_path)
@@ -1401,3 +1437,73 @@ def mlp_builder(config: Dict[str, Any], seed: int):
             random_state=seed,
         ))
     ])
+
+
+SVM_MAX_ITER = 1_000_000
+
+
+def _build_estimator(config: Dict[str, Any], seed: int, *, model: str, task: str):
+    """Estimator for ``model`` in ``{'svm', 'mlp', 'gbm'}`` and a task type from ``config.TASKS``.
+
+    Inputs are standardized for SVM and MLP. Regression targets are standardized for SVM
+    and MLP. SVM and gradient boosting fit one model per output on multi-output tasks;
+    the MLP handles multiple outputs natively.
+    """
+    from sklearn.compose import TransformedTargetRegressor
+    from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
+    from sklearn.multioutput import MultiOutputClassifier, MultiOutputRegressor
+    from sklearn.neural_network import MLPClassifier, MLPRegressor
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import StandardScaler
+    from sklearn.svm import SVC, SVR
+
+    regression = task in ('regression', 'multitarget_regression')
+    multi = task in ('multitarget_regression', 'multilabel_classification')
+
+    if model == 'svm':
+        common = dict(C=float(config['C']), gamma=float(config['gamma']), kernel=config['kernel'],
+                      max_iter=SVM_MAX_ITER)
+        if regression:
+            est = SVR(epsilon=float(config['epsilon']), **common)
+        else:
+            est = SVC(random_state=seed, **common)
+        scale_inputs = True
+    elif model == 'mlp':
+        common = dict(
+            hidden_layer_sizes=tuple([int(config['hidden_units'])] * int(config['n_layers'])),
+            learning_rate_init=float(config['learning_rate_init']),
+            batch_size=int(config['batch_size']),
+            alpha=float(config['alpha']),
+            activation=config['activation'],
+            solver='adam', max_iter=150, early_stopping=True, random_state=seed,
+        )
+        est = MLPRegressor(**common) if regression else MLPClassifier(**common)
+        multi = False  # native multi-output
+        scale_inputs = True
+    elif model == 'gbm':
+        common = dict(
+            learning_rate=float(config['learning_rate']),
+            max_iter=int(config['max_iter']),
+            max_leaf_nodes=int(config['max_leaf_nodes']),
+            min_samples_leaf=int(config['min_samples_leaf']),
+            l2_regularization=float(config['l2_regularization']),
+            max_features=float(config['max_features']),
+            early_stopping=False, random_state=seed,
+        )
+        est = HistGradientBoostingRegressor(**common) if regression else HistGradientBoostingClassifier(**common)
+        scale_inputs = False
+    else:
+        raise ValueError(f'Unknown model: {model!r}')
+
+    if multi:
+        est = MultiOutputRegressor(est) if regression else MultiOutputClassifier(est)
+    if scale_inputs:
+        est = Pipeline([('scaler', StandardScaler()), ('model', est)])
+    if regression and model in ('svm', 'mlp'):
+        est = TransformedTargetRegressor(regressor=est, transformer=StandardScaler())
+    return est
+
+
+def make_builder(model: str, task: str) -> Callable[[Dict[str, Any], int], Any]:
+    """Picklable ``(config, seed) -> estimator`` builder for a model family and task type."""
+    return partial(_build_estimator, model=model, task=task)
