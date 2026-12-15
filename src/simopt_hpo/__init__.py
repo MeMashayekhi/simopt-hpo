@@ -14,7 +14,7 @@ from .config import (
     IntParam,
     SearchSpace,
 )
-from .search import (
+from .optimizers import (
     SearchResult,
     mlp_builder,
     nested_cv_benchmark,
