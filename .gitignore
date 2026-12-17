@@ -14,3 +14,10 @@ build/
 
 # Private Claude Code instructions
 CLAUDE.md
+
+# OneDrive sync duplicates (e.g. "search 2.py", "uv 2.lock", ".gitignore 2")
+* 2
+* 2.*
+
+# macOS Finder metadata
+.DS_Store
