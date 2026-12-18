@@ -1055,6 +1055,80 @@ def run_dehb(
     return SearchResult(best_config=best_config, best_score=best_score, history=pd.DataFrame(rows))
 
 
+def run_ashet_race(
+    estimator_builder: Callable[[Dict[str, Any], int], Any],
+    space: SearchSpace,
+    X,
+    y,
+    n_iter: int = 40,
+    inner_splits: int = 3,
+    inner_repeats: int = 1,
+    seed: int = 0,
+    metric: str = 'accuracy',
+    race_frac: float = 0.2,
+    n_contenders: int = 3,
+    uniform_global_prob: float = 0.1,
+    cv_workers: int = 1,
+) -> SearchResult:
+    """Prototype: TPE search followed by a replication race among the finalists.
+
+    Phase 1 (the first ``(1 - race_frac) * n_iter`` evaluations) proposes every new
+    configuration with Optuna's TPE, except with probability ``uniform_global_prob``,
+    when it draws from the base distribution (so every configuration keeps positive
+    mass). Phase 2 spends the rest of the budget re-evaluating, on fresh independent
+    partitions, the least-replicated of the ``n_contenders`` configurations with the
+    highest pooled mean, and returns the one with the highest pooled mean at the end.
+    """
+    rng = np.random.default_rng(seed)
+    tpe = _TPEProposer(space, seed)
+    n_search = max(1, int(round((1.0 - race_frac) * n_iter)))
+    archive: Dict[str, Dict[str, Any]] = {}
+    rows = []
+
+    def _evaluate(cfg, eval_seed):
+        mean_score, std_score, fold_scores = crossval_score(
+            estimator_builder, cfg, X, y, inner_splits, inner_repeats, eval_seed, metric, cv_workers,
+        )
+        key = config_to_key(cfg)
+        entry = archive.setdefault(key, {'config': cfg, 'scores': [], 'n': 0})
+        entry['scores'].extend(fold_scores)
+        entry['n'] += 1
+        entry['mean'] = float(np.mean(entry['scores']))
+        return key, mean_score, std_score
+
+    for t in range(1, n_iter + 1):
+        if t <= n_search:
+            if rng.random() < uniform_global_prob:
+                action, trial, cfg = 'G', None, sample_global(space, rng)
+            else:
+                action = 'T'
+                trial, cfg = tpe.ask()
+            is_new = config_to_key(cfg) not in archive
+            _, mean_score, std_score = _evaluate(cfg, seed + 3000 + t)
+            if trial is not None:
+                tpe.tell(trial, mean_score)
+            elif is_new:
+                tpe.add(cfg, mean_score)
+        else:
+            action = 'R'
+            contenders = sorted(archive, key=lambda k: archive[k]['mean'], reverse=True)[:n_contenders]
+            key = min(contenders, key=lambda k: (archive[k]['n'], -archive[k]['mean']))
+            _, mean_score, std_score = _evaluate(archive[key]['config'], seed + 1_000_000 + 10_000 * t)
+
+        incumbent = max(archive, key=lambda k: archive[k]['mean'])
+        rows.append({
+            'iter': t,
+            'action': action,
+            'score_mean': mean_score,
+            'score_std': std_score,
+            'best_so_far': archive[incumbent]['mean'],
+            'config': json.dumps(cfg if action != 'R' else archive[key]['config']),
+        })
+
+    best = archive[max(archive, key=lambda k: archive[k]['mean'])]
+    return SearchResult(best_config=best['config'], best_score=best['mean'], history=pd.DataFrame(rows))
+
+
 # Named ASHET variants: keyword overrides of run_adaptive_ashet's defaults.
 ASHET_VARIANTS: Dict[str, Dict[str, Any]] = {
     'ashet_tpe_crn': {'global_proposal': 'tpe', 'crn': True},
@@ -1118,6 +1192,11 @@ def run_search_method(
             metric=metric,
             cv_workers=cv_workers,
             **ASHET_VARIANTS[method],
+        )
+    if method == 'ashet_race':
+        return run_ashet_race(
+            estimator_builder, space, X, y, n_iter=n_iter, inner_splits=inner_splits,
+            inner_repeats=inner_repeats, seed=seed, metric=metric, cv_workers=cv_workers,
         )
     if method == 'ashet_v2':
         return run_ashet_v2(

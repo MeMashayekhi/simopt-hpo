@@ -43,7 +43,7 @@ from simopt_hpo.optimizers import nested_cv_benchmark
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-DEFAULT_METHODS = ['adaptive_ashet', 'ashet_tpe_crn', 'ashet_tpe', 'ashet_crn', 'random_search', 'optuna_tpe']
+DEFAULT_METHODS = ['adaptive_ashet', 'ashet_race', 'ashet_tpe_crn', 'ashet_tpe', 'ashet_crn', 'random_search', 'optuna_tpe']
 
 # name -> (task type, loader returning X, y). Edit or extend this table to change the suite.
 DATASETS = {

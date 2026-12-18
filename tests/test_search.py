@@ -82,3 +82,15 @@ def test_bad_global_proposal_rejected(data):
     X, y = data
     with pytest.raises(ValueError):
         run_adaptive_ashet(svc_builder, SVC_SPACE, X, y, n_iter=2, global_proposal="nope")
+
+
+def test_ashet_race_phases(data):
+    pytest.importorskip("optuna")
+    from simopt_hpo.optimizers import run_ashet_race
+
+    X, y = data
+    res = run_ashet_race(svc_builder, SVC_SPACE, X, y, n_iter=10, seed=5, race_frac=0.3)
+    actions = res.history["action"].tolist()
+    assert actions[-3:] == ["R", "R", "R"]
+    assert set(actions[:7]) <= {"T", "G"}
+    assert 0.0 <= res.best_score <= 1.0
