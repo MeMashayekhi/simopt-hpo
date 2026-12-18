@@ -289,6 +289,36 @@ def run_random_search(
     return SearchResult(best_config=best_config, best_score=best_score, history=pd.DataFrame(rows))
 
 
+class _TPEProposer:
+    """Optuna TPE sampler driven through ask/tell, used as ASHET's global proposal."""
+
+    def __init__(self, space: SearchSpace, seed: int):
+        import optuna
+
+        optuna.logging.set_verbosity(optuna.logging.WARNING)
+        self._optuna = optuna
+        self.dists = {}
+        for k, spec in space.items():
+            if isinstance(spec, FloatParam):
+                self.dists[k] = optuna.distributions.FloatDistribution(spec.low, spec.high, log=spec.log)
+            elif isinstance(spec, IntParam):
+                self.dists[k] = optuna.distributions.IntDistribution(spec.low, spec.high)
+            else:
+                self.dists[k] = optuna.distributions.CategoricalDistribution(list(spec.choices))
+        self.study = optuna.create_study(direction='maximize', sampler=optuna.samplers.TPESampler(seed=seed))
+
+    def ask(self) -> Tuple[Any, Dict[str, Any]]:
+        trial = self.study.ask(self.dists)
+        return trial, dict(trial.params)
+
+    def tell(self, trial, value: float) -> None:
+        self.study.tell(trial, float(value))
+
+    def add(self, cfg: Dict[str, Any], value: float) -> None:
+        params = {k: _to_builtin(v) for k, v in cfg.items()}
+        self.study.add_trial(self._optuna.trial.create_trial(params=params, distributions=self.dists, value=float(value)))
+
+
 def run_adaptive_ashet(
     estimator_builder: Callable[[Dict[str, Any], int], Any],
     space: SearchSpace,
@@ -309,6 +339,9 @@ def run_adaptive_ashet(
     cv_workers: int = 1,
     floor_schedule: str = 'constant',
     floor_scale: float = 0.1,
+    global_proposal: str = 'uniform',
+    uniform_global_prob: float = 0.2,
+    crn: bool = False,
 ) -> SearchResult:
     """Adaptive ASHET search.
 
@@ -318,9 +351,24 @@ def run_adaptive_ashet(
     * ``'log'``: the decaying floor ``eps_t = min(0.2, floor_scale / log(t + 2))`` with the
       simplex projection ``p_t(a) = eps_t + (1 - 4 eps_t) * p~_t(a)``. Here
       ``eps_t -> 0`` while ``sum_t eps_t = infinity``.
+
+    ``global_proposal`` controls how the global action G proposes a configuration:
+
+    * ``'uniform'`` (default): a draw from the base distribution (original behaviour).
+    * ``'tpe'``: after burn-in, G asks an Optuna TPE sampler for a configuration, except
+      with probability ``uniform_global_prob``, when it draws from the base distribution
+      instead. Every configuration therefore keeps positive global mass. The sampler is
+      told the first score of every new configuration, whichever action proposed it.
+
+    ``crn=True`` uses common random numbers: the first evaluation of every new
+    configuration uses one shared inner CV partition and shared training seeds, so new
+    configurations are compared on paired scores. Refinement (R) always uses a fresh,
+    independent partition, so replications of a configuration stay independent.
     """
     if floor_schedule not in ('constant', 'log'):
         raise ValueError("floor_schedule must be 'constant' or 'log'")
+    if global_proposal not in ('uniform', 'tpe'):
+        raise ValueError("global_proposal must be 'uniform' or 'tpe'")
     if p0 is None:
         p0 = {'G': 0.45, 'L': 0.20, 'R': 0.15, 'C': 0.20}
     rng = np.random.default_rng(seed)
@@ -329,6 +377,7 @@ def run_adaptive_ashet(
     probs = p0.copy()
     rows = []
     incumbent_key = None
+    tpe = _TPEProposer(space, seed) if global_proposal == 'tpe' else None
 
     for t in range(1, n_iter + 1):
         if len(archive) < burn_in or incumbent_key is None:
@@ -338,6 +387,7 @@ def run_adaptive_ashet(
             p = p / p.sum()
             action = rng.choice(['G', 'L', 'R', 'C'], p=p).item()
 
+        tpe_trial = None
         if action == 'R' and incumbent_key is not None:
             cfg = archive[incumbent_key]['config']
         elif action == 'L' and incumbent_key is not None:
@@ -349,7 +399,19 @@ def run_adaptive_ashet(
             cfg = sample_global(choice_space, rng)
         else:
             action = 'G'
-            cfg = sample_global(space, rng)
+            if tpe is not None and len(archive) >= burn_in and rng.random() >= uniform_global_prob:
+                tpe_trial, cfg = tpe.ask()
+            else:
+                cfg = sample_global(space, rng)
+
+        key = config_to_key(cfg)
+        is_new = key not in archive
+        if crn and is_new:
+            eval_seed = seed + 2000  # one shared partition for every first evaluation
+        elif crn:
+            eval_seed = seed + 1_000_000 + 10_000 * t  # fresh partition for replications
+        else:
+            eval_seed = seed + 2000 + t
 
         prev_best = archive[incumbent_key]['mean'] if incumbent_key is not None else -np.inf
         mean_score, std_score, fold_scores = crossval_score(
@@ -359,17 +421,21 @@ def run_adaptive_ashet(
             y,
             inner_splits,
             inner_repeats,
-            seed + 2000 + t,
+            eval_seed,
             metric,
             cv_workers,
         )
-        key = config_to_key(cfg)
-        if key in archive:
+        if not is_new:
             archive[key]['scores'].extend(fold_scores)
             archive[key]['mean'] = float(np.mean(archive[key]['scores']))
             archive[key]['std'] = float(np.std(archive[key]['scores']))
         else:
             archive[key] = {'config': cfg, 'scores': list(fold_scores), 'mean': mean_score, 'std': std_score}
+        if tpe is not None:
+            if tpe_trial is not None:
+                tpe.tell(tpe_trial, mean_score)
+            elif is_new:
+                tpe.add(cfg, mean_score)
 
         incumbent_key = max(archive, key=lambda k: archive[k]['mean'])
         new_best = archive[incumbent_key]['mean']
@@ -989,6 +1055,14 @@ def run_dehb(
     return SearchResult(best_config=best_config, best_score=best_score, history=pd.DataFrame(rows))
 
 
+# Named ASHET variants: keyword overrides of run_adaptive_ashet's defaults.
+ASHET_VARIANTS: Dict[str, Dict[str, Any]] = {
+    'ashet_tpe_crn': {'global_proposal': 'tpe', 'crn': True},
+    'ashet_tpe': {'global_proposal': 'tpe'},
+    'ashet_crn': {'crn': True},
+}
+
+
 def run_search_method(
     method: str,
     estimator_builder: Callable[[Dict[str, Any], int], Any],
@@ -1030,6 +1104,20 @@ def run_search_method(
             metric=metric,
             p0=p0,
             cv_workers=cv_workers,
+        )
+    if method in ASHET_VARIANTS:
+        return run_adaptive_ashet(
+            estimator_builder,
+            space,
+            X,
+            y,
+            n_iter=n_iter,
+            inner_splits=inner_splits,
+            inner_repeats=inner_repeats,
+            seed=seed,
+            metric=metric,
+            cv_workers=cv_workers,
+            **ASHET_VARIANTS[method],
         )
     if method == 'ashet_v2':
         return run_ashet_v2(

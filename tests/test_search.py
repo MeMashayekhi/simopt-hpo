@@ -51,3 +51,34 @@ def test_ashet_v2_runs_and_respects_floor(data):
     assert np.allclose(probs.sum(axis=1), 1.0)
     assert probs.min() >= 0.05 / (1 + 4 * 0.05) - 1e-12
     assert set(res.history["action"]) <= {"G", "L", "R", "C"}
+
+
+@pytest.mark.parametrize("proposal,crn", [("tpe", False), ("uniform", True), ("tpe", True)])
+def test_ashet_tpe_and_crn_options(data, proposal, crn):
+    pytest.importorskip("optuna")
+    X, y = data
+    res = run_adaptive_ashet(
+        svc_builder, SVC_SPACE, X, y, n_iter=16, inner_splits=3, seed=3,
+        burn_in=3, global_proposal=proposal, crn=crn,
+    )
+    assert set(res.best_config) == set(SVC_SPACE.keys())
+    assert 0.0 <= res.best_score <= 1.0
+    assert set(res.history["action"]) <= {"G", "L", "R", "C"}
+
+
+def test_crn_scores_first_evaluations_on_shared_splits(data):
+    # With CRN the first evaluation of a configuration does not depend on when it happens.
+    from simopt_hpo.optimizers import crossval_score
+
+    X, y = data
+    res = run_adaptive_ashet(svc_builder, SVC_SPACE, X, y, n_iter=8, seed=4, burn_in=8, crn=True)
+    first = res.history.iloc[-1]
+    import json
+    again, _, _ = crossval_score(svc_builder, json.loads(first["config"]), X, y, 3, 1, 4 + 2000, "accuracy")
+    assert again == pytest.approx(first["score_mean"])
+
+
+def test_bad_global_proposal_rejected(data):
+    X, y = data
+    with pytest.raises(ValueError):
+        run_adaptive_ashet(svc_builder, SVC_SPACE, X, y, n_iter=2, global_proposal="nope")
