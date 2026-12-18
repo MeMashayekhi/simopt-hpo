@@ -167,3 +167,13 @@ Suggested next extension points:
 - Replace the example spaces with your paper's exact search spaces.
 - Add HPOBench and YAHPO Gym benchmark drivers for the manuscript's benchmark section.
 
+
+## Manuscript figures and tables
+
+After a benchmark run, build the manuscript assets (critical-difference diagrams, anytime rank, convergence, action probabilities, p0 ablation, result tables) from the CSVs in `output/`:
+
+```bash
+uv run python benchmarks/run_model_benchmark.py
+```
+
+They are written to `output/manuscript/{figures,tables}` (git-ignored). Use `--results-dir` and `--output-dir` to override.
