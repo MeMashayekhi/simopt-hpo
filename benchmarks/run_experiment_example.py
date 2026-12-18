@@ -18,7 +18,7 @@ for _blas_var in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 
 
 import numpy as np
 import pandas as pd
-from sklearn.datasets import fetch_openml
+from sklearn.datasets import fetch_openml, load_breast_cancer, load_digits, load_iris, load_wine, make_classification, make_moons
 from sklearn.preprocessing import LabelEncoder
 
 from simopt_hpo.config import MLP_SPACE, SVC_SPACE
@@ -63,6 +63,26 @@ TABULAR_DATASETS: tuple[DatasetSpec, ...] = (
 )
 
 ALL_DATASET_LABELS = [d.label for d in TABULAR_DATASETS]
+
+
+# Small offline inputs for trying ASHET without downloading anything from OpenML.
+# Each loader returns (X, y) with an integer-encoded target.
+def _sklearn_loader(loader):
+    return lambda: tuple(loader(return_X_y=True))
+
+
+EXAMPLE_LOADERS = {
+    'iris': _sklearn_loader(load_iris),
+    'wine': _sklearn_loader(load_wine),
+    'breast_cancer': _sklearn_loader(load_breast_cancer),
+    'digits': _sklearn_loader(load_digits),
+    # Noisy labels (flip_y) make the objective stochastic, which is the setting ASHET targets.
+    'synthetic_noisy': lambda: make_classification(
+        n_samples=800, n_features=20, n_informative=6, n_redundant=4,
+        flip_y=0.15, class_sep=0.8, random_state=0),
+    'synthetic_moons': lambda: make_moons(n_samples=600, noise=0.3, random_state=0),
+}
+EXAMPLE_DATASET_LABELS = list(EXAMPLE_LOADERS)
 PROFILE_DEFAULTS = {
     'standard': {
         'methods': ['adaptive_ashet', 'random_search'],
@@ -80,6 +100,25 @@ PROFILE_DEFAULTS = {
         'mlp_inner_repeats': 1,
         'mlp_seed': 123,
         'mlp_metric': 'accuracy',
+    },
+    'examples': {
+        # ASHET only, on the offline example inputs, with a small budget.
+        # Add your own data with --csv PATH TARGET_COLUMN.
+        'methods': ['adaptive_ashet'],
+        'datasets': EXAMPLE_DATASET_LABELS,
+        'svc_outer_splits': 3,
+        'svc_inner_splits': 3,
+        'svc_n_iter': 20,
+        'svc_inner_repeats': 1,
+        'svc_seed': 42,
+        'svc_metric': 'balanced_accuracy',
+        'mlp_n_repeats': 3,
+        'mlp_test_size': 0.2,
+        'mlp_inner_splits': 3,
+        'mlp_n_iter': 15,
+        'mlp_inner_repeats': 1,
+        'mlp_seed': 123,
+        'mlp_metric': 'balanced_accuracy',
     },
     'comprehensive': {
         'methods': COMPREHENSIVE_METHODS,
@@ -299,9 +338,19 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         '--datasets',
         nargs='+',
-        default=defaults['datasets'],
-        choices=ALL_DATASET_LABELS,
-        help='Datasets to evaluate. Defaults to all 12 datasets listed in the manuscript methodology.',
+        default=None,
+        choices=ALL_DATASET_LABELS + EXAMPLE_DATASET_LABELS,
+        help='Datasets to evaluate: the 12 OpenML datasets of the manuscript and/or the offline examples '
+             f"({', '.join(EXAMPLE_DATASET_LABELS)}). Defaults to the preset's datasets, or to nothing "
+             'but the --csv files when any are given.',
+    )
+    parser.add_argument(
+        '--csv',
+        nargs=2,
+        action='append',
+        default=[],
+        metavar=('PATH', 'TARGET'),
+        help='Your own dataset: a CSV file and the name of its target column. Repeatable.',
     )
     parser.add_argument(
         '--output-dir',
@@ -461,7 +510,13 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     mlp.add_argument('--mlp-seed', type=int, default=defaults['mlp_seed'], help=f"Random seed for MLP experiment (default: {defaults['mlp_seed']})")
     mlp.add_argument('--mlp-metric', default=defaults['mlp_metric'], choices=['accuracy', 'balanced_accuracy'], help=f"Scoring metric for MLP (default for preset '{preset_args.preset}': {defaults['mlp_metric']})")
 
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.datasets is None:
+        args.datasets = [] if args.csv else list(defaults['datasets'])
+    args.csv = [(Path(path), target) for path, target in args.csv]
+    if not args.datasets and not args.csv:
+        parser.error('No datasets selected.')
+    return args
 
 
 def _ensure_optional_dependencies(methods: list[str]) -> None:
@@ -544,13 +599,30 @@ def _fetch_dataset(spec: DatasetSpec) -> tuple[np.ndarray, np.ndarray]:
     raise RuntimeError(f'Failed to load dataset {spec.label} from OpenML. Attempts: {details}')
 
 
-def _load_requested_datasets(dataset_labels: list[str]) -> list[tuple[str, np.ndarray, np.ndarray]]:
+def _load_csv_dataset(path: Path, target: str) -> tuple[np.ndarray, np.ndarray]:
+    frame = pd.read_csv(path)
+    if target not in frame.columns:
+        raise ValueError(f'Target column {target!r} not found in {path}. Columns: {list(frame.columns)}')
+    frame = frame.dropna(subset=[target])
+    return _to_numeric_matrix(frame.drop(columns=[target])), _coerce_openml_target(frame[target])
+
+
+def _load_requested_datasets(
+    dataset_labels: list[str],
+    csv_datasets: list[tuple[Path, str]] | None = None,
+) -> list[tuple[str, np.ndarray, np.ndarray]]:
     by_label = {spec.label: spec for spec in TABULAR_DATASETS}
     loaded = []
     for label in dataset_labels:
-        spec = by_label[label]
-        X, y = _fetch_dataset(spec)
-        loaded.append((label, X, y))
+        if label in EXAMPLE_LOADERS:
+            X, y = EXAMPLE_LOADERS[label]()
+            loaded.append((label, np.asarray(X, dtype=float), _coerce_openml_target(np.asarray(y))))
+        else:
+            X, y = _fetch_dataset(by_label[label])
+            loaded.append((label, X, y))
+    for path, target in csv_datasets or []:
+        X, y = _load_csv_dataset(path, target)
+        loaded.append((_slugify(path.stem), X, y))
     return loaded
 
 
@@ -559,6 +631,7 @@ def _write_manifest(output_dir: Path, args: argparse.Namespace, log_file: Path) 
         'preset': args.preset,
         'methods': args.methods,
         'datasets': args.datasets,
+        'csv_datasets': [[str(path), target] for path, target in args.csv],
         'output_dir': str(output_dir.resolve()),
         'log_file': str(log_file.resolve()),
         'log_level': args.log_level,
@@ -640,6 +713,7 @@ def main(
     smac_n_workers: int | None = None,
     smac_walltime_limit: float | None = None,
     smac_trial_walltime_limit: float | None = None,
+    csv_datasets: list[tuple[Path, str]] | None = None,
 ) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     (output_dir / 'checkpoints').mkdir(parents=True, exist_ok=True)
@@ -648,7 +722,7 @@ def main(
     methods = _order_methods(methods)
     if methods != requested_methods:
         log.info(f'Method list contained duplicates; preserving first occurrence order: {methods}')
-    loaded_datasets = _load_requested_datasets(datasets)
+    loaded_datasets = _load_requested_datasets(datasets, csv_datasets)
     dataset_workers, cv_workers = _compute_parallel_workers(
         n_datasets=len(loaded_datasets),
         parallel_datasets=parallel_datasets,
@@ -797,7 +871,9 @@ def main(
     log.info(f"MLP history written to {mlp_history_path}")
     log.info(f"MLP summary written to {mlp_summary_path}")
 
-    if plot_results:
+    if plot_results and len(methods) < 2:
+        log.info('Skipping comparison plots: they need at least two methods.')
+    elif plot_results:
         resolved_plot_metric = plot_metric
         if plot_metric == 'auto':
             metrics = {svc_metric, mlp_metric}
@@ -986,4 +1062,5 @@ if __name__ == '__main__':
         smac_n_workers=args.smac_n_workers,
         smac_walltime_limit=args.smac_walltime_limit,
         smac_trial_walltime_limit=args.smac_trial_walltime_limit,
+        csv_datasets=args.csv,
     )
