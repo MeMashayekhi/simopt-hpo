@@ -33,7 +33,7 @@ from plot_results import generate_plots
 
 log = logging.getLogger(__name__)
 
-ALL_METHODS = ['adaptive_ashet', 'random_search', 'optuna_tpe', 'bohb', 'dehb', 'smac3']
+ALL_METHODS = ['adaptive_ashet', 'ashet_tpe_crn', 'ashet_tpe', 'ashet_crn', 'ashet_v2', 'random_search', 'optuna_tpe', 'bohb', 'dehb', 'smac3']
 COMPREHENSIVE_METHODS = ['adaptive_ashet', 'random_search', 'optuna_tpe', 'bohb']
 if sys.version_info < (3, 13):
     COMPREHENSIVE_METHODS.append('dehb')
@@ -522,11 +522,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def _ensure_optional_dependencies(methods: list[str]) -> None:
     missing = []
 
-    if 'optuna_tpe' in methods:
+    if any(m in methods for m in ('optuna_tpe', 'ashet_tpe', 'ashet_tpe_crn')):
         try:
             import optuna  # noqa: F401
         except ModuleNotFoundError:
-            missing.append('optuna (required by optuna_tpe)')
+            missing.append('optuna (required by optuna_tpe, ashet_tpe, ashet_tpe_crn)')
 
     if any(m in methods for m in ('smac3', 'bohb')):
         try:

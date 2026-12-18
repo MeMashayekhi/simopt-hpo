@@ -177,3 +177,22 @@ uv run python benchmarks/run_model_benchmark.py
 ```
 
 They are written to `output/manuscript/{figures,tables}` (git-ignored). Use `--results-dir` and `--output-dir` to override.
+
+## ASHET-TC and the nine-task suite
+
+`run_task_benchmark.py` compares ASHET variants with baselines on nine offline scikit-learn tasks (three classification, three regression, three multilabel; nothing is downloaded). The suite is the `DATASETS` table at the top of the script, so it is easy to edit.
+
+ASHET variants (all are `run_adaptive_ashet` with different options):
+
+- `adaptive_ashet`: the original method.
+- `ashet_tpe_crn` (ASHET-TC): the global action asks Optuna's TPE for a configuration (with probability 0.8, otherwise a uniform draw), and new configurations are first evaluated on one shared CV partition (common random numbers). Refinement still uses fresh partitions.
+- `ashet_tpe`, `ashet_crn`: each change on its own, as ablations.
+
+```bash
+uv run python benchmarks/run_task_benchmark.py                      # SVM, 40 evaluations, seed 7
+uv run python benchmarks/run_task_benchmark.py --seeds 7 8 9 --n-iter 60
+uv run python benchmarks/run_task_benchmark.py --model mlp --datasets diabetes friedman1
+uv run python benchmarks/run_task_benchmark.py --summary-only       # rebuild summary.txt only
+```
+
+Results go to `output/task_benchmark/` (`results.csv`, `history.csv`, `summary.txt`). Interrupted runs resume from the per-job checkpoints in the same folder.
