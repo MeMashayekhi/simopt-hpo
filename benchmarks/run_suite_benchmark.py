@@ -218,8 +218,10 @@ def main() -> None:
     for model in sorted(results['model'].unique()):
         r, h = results[results['model'] == model], history[history['model'] == model]
         blocks.append(f'==================== {model.upper()} ====================\n' + summarize(r, h, args.reference))
-    pooled_r = results.assign(dataset=results['model'] + ':' + results['dataset'])
-    pooled_h = history.assign(dataset=history['model'] + ':' + history['dataset'])
+    # Each model has its own protocol seed; in the pooled block a "dataset" is a
+    # (model, dataset) pair, so collapse the seed to one value to keep the label honest.
+    pooled_r = results.assign(dataset=results['model'] + ':' + results['dataset'], seed=0)
+    pooled_h = history.assign(dataset=history['model'] + ':' + history['dataset'], seed=0)
     blocks.append('==================== POOLED (dataset x model) ====================\n'
                   + summarize(pooled_r, pooled_h, args.reference))
     text = '\n'.join(blocks)
