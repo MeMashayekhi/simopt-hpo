@@ -1134,6 +1134,7 @@ ASHET_VARIANTS: Dict[str, Dict[str, Any]] = {
     'ashet_tpe_crn': {'global_proposal': 'tpe', 'crn': True},
     'ashet_tpe': {'global_proposal': 'tpe'},
     'ashet_crn': {'crn': True},
+    'ashet_logfloor': {'floor_schedule': 'log'},
 }
 
 

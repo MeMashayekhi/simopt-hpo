@@ -33,7 +33,7 @@ from plot_results import generate_plots
 
 log = logging.getLogger(__name__)
 
-ALL_METHODS = ['adaptive_ashet', 'ashet_race', 'ashet_tpe_crn', 'ashet_tpe', 'ashet_crn', 'ashet_v2', 'random_search', 'optuna_tpe', 'bohb', 'dehb', 'smac3']
+ALL_METHODS = ['adaptive_ashet', 'ashet_logfloor', 'ashet_race', 'ashet_tpe_crn', 'ashet_tpe', 'ashet_crn', 'ashet_v2', 'random_search', 'optuna_tpe', 'bohb', 'dehb', 'smac3']
 COMPREHENSIVE_METHODS = ['adaptive_ashet', 'random_search', 'optuna_tpe', 'bohb']
 if sys.version_info < (3, 13):
     COMPREHENSIVE_METHODS.append('dehb')
@@ -599,6 +599,19 @@ def _fetch_dataset(spec: DatasetSpec) -> tuple[np.ndarray, np.ndarray]:
     raise RuntimeError(f'Failed to load dataset {spec.label} from OpenML. Attempts: {details}')
 
 
+MAX_INSTANCES = 5000
+
+
+def _subsample(X: np.ndarray, y: np.ndarray, max_instances: int = MAX_INSTANCES) -> tuple[np.ndarray, np.ndarray]:
+    """Stratified random subsample (seed 0) of datasets larger than ``max_instances``, as in the manuscript."""
+    if len(y) <= max_instances:
+        return X, y
+    from sklearn.model_selection import train_test_split
+
+    X_sub, _, y_sub, _ = train_test_split(X, y, train_size=max_instances, stratify=y, random_state=0)
+    return X_sub, y_sub
+
+
 def _load_csv_dataset(path: Path, target: str) -> tuple[np.ndarray, np.ndarray]:
     frame = pd.read_csv(path)
     if target not in frame.columns:
@@ -618,7 +631,7 @@ def _load_requested_datasets(
             X, y = EXAMPLE_LOADERS[label]()
             loaded.append((label, np.asarray(X, dtype=float), _coerce_openml_target(np.asarray(y))))
         else:
-            X, y = _fetch_dataset(by_label[label])
+            X, y = _subsample(*_fetch_dataset(by_label[label]))
             loaded.append((label, X, y))
     for path, target in csv_datasets or []:
         X, y = _load_csv_dataset(path, target)
@@ -871,8 +884,8 @@ def main(
     log.info(f"MLP history written to {mlp_history_path}")
     log.info(f"MLP summary written to {mlp_summary_path}")
 
-    if plot_results and len(methods) < 2:
-        log.info('Skipping comparison plots: they need at least two methods.')
+    if plot_results and (len(methods) < 2 or len(loaded_datasets) < 2):
+        log.info('Skipping comparison plots: they need at least two methods and two datasets.')
     elif plot_results:
         resolved_plot_metric = plot_metric
         if plot_metric == 'auto':
