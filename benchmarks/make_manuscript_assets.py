@@ -202,8 +202,10 @@ def fig_cd(results, fig_dir, alpha):
         if model == 'pooled':
             r = r.assign(dataset=r['model'] + ':' + r['dataset'])
         r = r[r['method'].isin(MAIN)].assign(method=lambda f: f['method'].map(NAMES))
+        # The column name becomes the diagram's title, so give it a readable one.
+        r = r.rename(columns={'test_score': 'outer-test score'})
         if r['dataset'].nunique() > 1:
-            plot_critical_difference_diagram(r, 'test_score', alpha, fig_dir / f'cd_{model}.pdf')
+            plot_critical_difference_diagram(r, 'outer-test score', alpha, fig_dir / f'cd_{model}.pdf')
 
 
 def fig_anytime(results, history, fig_dir):
