@@ -227,62 +227,6 @@ def plot_critical_difference_diagram(results: pd.DataFrame, metric: str, alpha: 
     plt.close(fig)
 
 
-def plot_global_search_ablation(results: pd.DataFrame, history: pd.DataFrame, metric: str, output_dir: Path, image_format: str) -> list[Path]:
-    generated = []
-    if not history.empty and {'ablation_global_p0', 'iter', 'best_so_far'}.issubset(history.columns):
-        converged = (
-            history.groupby(['ablation_global_p0', 'iter'])['best_so_far']
-            .agg(['mean', 'std'])
-            .reset_index()
-            .sort_values(['ablation_global_p0', 'iter'])
-        )
-        fig, ax = plt.subplots(figsize=(9.0, 5.2), constrained_layout=True)
-        for idx, p0 in enumerate(sorted(converged['ablation_global_p0'].unique())):
-            subset = converged.loc[converged['ablation_global_p0'] == p0]
-            color = f'C{idx % 10}'
-            ax.plot(subset['iter'], subset['mean'], color=color, linewidth=2, label=f'p0(G)={p0:.2f}')
-            std = subset['std'].fillna(0.0)
-            ax.fill_between(subset['iter'], subset['mean'] - std, subset['mean'] + std, color=color, alpha=0.12)
-        ax.set_xlabel('Iteration')
-        ax.set_ylabel('best_so_far')
-        ax.set_title('Adaptive global-search ablation: convergence by initial p0(G)')
-        ax.grid(alpha=0.25)
-        ax.legend(title='Initial global-search probability')
-        out = output_dir / f'global_search_ablation_convergence.{image_format}'
-        fig.savefig(out, dpi=180)
-        plt.close(fig)
-        generated.append(out)
-
-    if not results.empty and {'ablation_global_p0', 'dataset', 'method', metric}.issubset(results.columns):
-        summary = (
-            results.groupby(['ablation_global_p0', 'dataset'])[metric]
-            .mean()
-            .groupby('ablation_global_p0')
-            .agg(['mean', 'std'])
-            .reset_index()
-            .sort_values('ablation_global_p0')
-        )
-        fig, ax = plt.subplots(figsize=(8.0, 4.8), constrained_layout=True)
-        ax.errorbar(
-            summary['ablation_global_p0'],
-            summary['mean'],
-            yerr=summary['std'].fillna(0.0),
-            fmt='o-',
-            capsize=4,
-            linewidth=2,
-        )
-        ax.set_xlabel('Initial global-search probability p0(G)')
-        ax.set_ylabel(f'Mean dataset-level {metric}')
-        ax.set_title('Global-search ablation: final performance vs initial p0(G)')
-        ax.grid(alpha=0.25)
-        out = output_dir / f'global_search_ablation_final_{metric}.{image_format}'
-        fig.savefig(out, dpi=180)
-        plt.close(fig)
-        generated.append(out)
-
-    return generated
-
-
 def _require_columns(frame: pd.DataFrame, required: set[str], label: str) -> None:
     missing = sorted(required - set(frame.columns))
     if missing:
@@ -469,19 +413,6 @@ def generate_plots(
         alpha=alpha,
         output_path=output_dir / f'critical_difference_{metric}.{image_format}',
     )
-
-    ablation_results_path = results_dir / 'adaptive_global_p0_ablation_results.csv'
-    ablation_history_path = results_dir / 'adaptive_global_p0_ablation_history.csv'
-    if ablation_results_path.exists() and ablation_history_path.exists():
-        ablation_results = pd.read_csv(ablation_results_path)
-        ablation_history = pd.read_csv(ablation_history_path)
-        plot_global_search_ablation(
-            results=ablation_results,
-            history=ablation_history,
-            metric=metric,
-            output_dir=output_dir,
-            image_format=image_format,
-        )
 
     return output_dir
 

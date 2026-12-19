@@ -1,4 +1,4 @@
-"""Compare ASHET variants and baselines on nine offline scikit-learn tasks.
+"""Compare SimOpt-HPO and baselines on nine offline scikit-learn tasks (the development suite).
 
 Three tasks of each type, all built into scikit-learn (nothing is downloaded):
 
@@ -15,6 +15,9 @@ Outputs (default ``<repo>/output/task_benchmark``):
     history.csv   one row per inner evaluation
     summary.txt   mean scores, average ranks (overall and per task type), and
                   Holm-corrected Wilcoxon tests of --reference against every other method
+
+SimOpt-HPO was designed on this suite against development-stage variants that are
+available in simopt-hpo v0.1.0 (run this script from that release to reproduce them).
 
 Examples:
     uv run python benchmarks/run_task_benchmark.py
@@ -43,7 +46,7 @@ from simopt_hpo.optimizers import nested_cv_benchmark
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-DEFAULT_METHODS = ['adaptive_ashet', 'ashet_race', 'ashet_tpe_crn', 'ashet_tpe', 'ashet_crn', 'random_search', 'optuna_tpe']
+DEFAULT_METHODS = ['simopt_hpo', 'random_search', 'optuna_tpe']
 
 # name -> (task type, loader returning X, y). Edit or extend this table to change the suite.
 DATASETS = {
@@ -76,7 +79,7 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument('--seeds', type=int, nargs='+', default=[7],
                    help='One full replicate (new outer splits and search seeds) per seed.')
     p.add_argument('--workers', type=int, default=max(1, (os.cpu_count() or 2) - 1))
-    p.add_argument('--reference', default='ashet_tpe_crn',
+    p.add_argument('--reference', default='simopt_hpo',
                    help='Method tested against every other method in the summary.')
     p.add_argument('--output-dir', type=Path, default=REPO_ROOT / 'output' / 'task_benchmark')
     p.add_argument('--summary-only', action='store_true',
@@ -154,12 +157,12 @@ def summarize(results: pd.DataFrame, history: pd.DataFrame, reference: str) -> s
     lines.append('\nOptimism gap (reported inner score minus outer-test score)')
     lines.append(optimism.round(4).to_string())
 
-    ashet = history[history['method'].str.contains('ashet')]
-    if not ashet.empty:
-        shares = ashet.groupby(['method', 'action']).size().unstack('action', fill_value=0)
-        lines.append('\nASHET action shares')
+    race = history[history['method'] == 'simopt_hpo']
+    if not race.empty:
+        shares = race.groupby(['method', 'action']).size().unstack('action', fill_value=0)
+        lines.append('\nSimOpt-HPO action shares (T = TPE proposal, G = uniform draw, R = race replication)')
         lines.append(shares.div(shares.sum(axis=1), axis=0).round(3).to_string())
-        distinct = ashet.groupby(['method', 'dataset', 'seed', split])['config'].nunique().groupby('method').mean()
+        distinct = race.groupby(['method', 'dataset', 'seed', split])['config'].nunique().groupby('method').mean()
         lines.append('\nDistinct configurations evaluated per tuning run')
         lines.append(distinct.round(1).to_string())
     return '\n'.join(lines) + '\n'

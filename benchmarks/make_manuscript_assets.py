@@ -1,13 +1,16 @@
 """Build the manuscript's figures, tables and statistics from the benchmark outputs.
 
 Inputs (defaults):
-    output/suite/results.csv, history.csv, p0_results.csv   (run_suite_benchmark.py; held-out suite)
-    output/task_benchmark/results.csv, history.csv           (run_task_benchmark.py; development suite)
+    output/suite/results.csv, history.csv   (run_suite_benchmark.py; held-out suite)
+    output/suite/p0_results.csv             (optional; replicate runs from the v0.1.0 study)
+
+The manuscript's run used simopt-hpo v0.1.0, where SimOpt-HPO was named ``ashet_race`` and
+development-stage variants ran in the same jobs. Old method names are mapped to the current
+ones, and methods outside the comparison are ignored.
 
 Outputs (default ``output/suite/manuscript``):
-    figures/  cd_svm.pdf cd_mlp.pdf cd_pooled.pdf anytime_rank.pdf convergence.pdf
-              action_probabilities.pdf ablation_p0.pdf race_diagnostics.pdf
-    tables/   results_svm.tex results_mlp.tex variants.tex dev_suite.tex
+    figures/  cd_svm.pdf cd_mlp.pdf cd_pooled.pdf anytime_rank.pdf convergence.pdf race_diagnostics.pdf
+    tables/   results_svm.tex results_mlp.tex
     stats.json   every number quoted in the Results section
 
 Usage:
@@ -30,32 +33,26 @@ from plot_results import plot_critical_difference_diagram
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 NAMES = {
-    'ashet_race': 'ASHET-R',
-    'adaptive_ashet': 'ASHET-M',
-    'ashet_logfloor': 'ASHET-M (log)',
-    'ashet_tpe_crn': 'ASHET-TC',
-    'ashet_tpe': 'ASHET-T',
-    'ashet_crn': 'ASHET-C',
+    'simopt_hpo': 'SimOpt-HPO',
     'random_search': 'Random',
     'optuna_tpe': 'TPE',
     'smac3': 'SMAC3',
     'bohb': 'BOHB',
 }
-MAIN = ['ashet_race', 'adaptive_ashet', 'random_search', 'optuna_tpe', 'smac3', 'bohb']
-VARIANTS = ['ashet_race', 'adaptive_ashet', 'ashet_logfloor', 'ashet_tpe_crn']
+LEGACY_NAMES = {'ashet_race': 'simopt_hpo'}  # method keys used by simopt-hpo v0.1.0
+MAIN = list(NAMES)
 TASK_LABEL = {'classification': 'Classification (balanced accuracy)',
               'regression': 'Regression ($R^2$, clipped at 0)',
               'multilabel_classification': 'Multilabel (mean per-label balanced accuracy)'}
 TASK_ORDER = list(TASK_LABEL)
 MODEL_TITLE = {'svm': 'SVM', 'mlp': 'MLP'}
 CONVERGENCE_DATASETS = ['car', 'churn', 'abalone', 'airfoil_self_noise', 'yeast', 'emotions']
-COLORS = {m: f'C{i}' for i, m in enumerate(MAIN + ['ashet_logfloor', 'ashet_tpe_crn'])}
+COLORS = {m: f'C{i}' for i, m in enumerate(MAIN)}
 
 
 def _args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--suite-dir', type=Path, default=REPO_ROOT / 'output' / 'suite')
-    p.add_argument('--dev-dir', type=Path, default=REPO_ROOT / 'output' / 'task_benchmark')
     p.add_argument('--output-dir', type=Path, default=None)
     p.add_argument('--alpha', type=float, default=0.05)
     return p.parse_args()
@@ -140,54 +137,6 @@ def results_table(results: pd.DataFrame, model: str, path: Path) -> None:
     path.write_text('\n'.join(lines))
 
 
-def variants_table(results: pd.DataFrame, path: Path, alpha: float) -> dict:
-    out, rows = {}, []
-    for model in ['svm', 'mlp', 'pooled']:
-        r = results if model == 'pooled' else results[results['model'] == model]
-        if model == 'pooled':
-            r = r.assign(dataset=r['model'] + ':' + r['dataset'])
-        mat = matrix(r, VARIANTS)
-        if mat.shape[1] < 3:
-            continue
-        block = test_block(mat, 'ashet_race', alpha)
-        out[model] = block
-        label = {'svm': 'SVM', 'mlp': 'MLP', 'pooled': 'Pooled'}[model]
-        rows.append(f'{label} ($N={block["n"]}$) & ' + ' & '.join(f'{block["avg_rank"][m]:.2f}' for m in mat.columns)
-                    + f' & {block["friedman_p"]:.3f}' + r' \\')
-        cols = list(mat.columns)
-    lines = [r'\begin{table}[t]', r'\centering', r'\small',
-             r'\caption{ASHET variants on the held-out suite: average rank among the four variants (1 = best) and Friedman $p$-value.}',
-             r'\label{tab:variants}', r'\begin{tabular}{l' + 'c' * (len(cols) + 1) + '}', r'\toprule',
-             ' & ' + ' & '.join(NAMES[m] for m in cols) + r' & Friedman $p$ \\', r'\midrule', *rows,
-             r'\bottomrule', r'\end{tabular}', r'\end{table}', '']
-    path.write_text('\n'.join(lines))
-    return out
-
-
-def dev_table(dev_dir: Path, path: Path) -> dict:
-    res_path = dev_dir / 'results.csv'
-    if not res_path.exists():
-        return {}
-    r = pd.read_csv(res_path)
-    methods = [m for m in ['ashet_race', 'adaptive_ashet', 'ashet_tpe_crn', 'ashet_tpe', 'ashet_crn',
-                           'random_search', 'optuna_tpe'] if m in set(r['method'])]
-    mat = matrix(r, methods)
-    ranks = mat.rank(axis=1, ascending=False)
-    task_of = r.groupby('dataset')['task'].first()
-    by_task = ranks.groupby(task_of).mean()
-    lines = [r'\begin{table}[t]', r'\centering', r'\small', r'\setlength{\tabcolsep}{3pt}',
-             r'\caption{Development suite (nine scikit-learn tasks, SVM, $T=40$, three seeds), on which the ASHET variants were designed. Average rank (1 = best). These results are not confirmatory.}',
-             r'\label{tab:dev}', r'\begin{tabular}{l' + 'c' * len(methods) + '}', r'\toprule',
-             ' & ' + ' & '.join(NAMES[m] for m in methods) + r' \\', r'\midrule']
-    for t in TASK_ORDER:
-        if t in by_task.index:
-            lines.append(TASK_LABEL[t].split(' (')[0] + ' & ' + ' & '.join(f'{by_task.loc[t, m]:.2f}' for m in methods) + r' \\')
-    lines += [r'\midrule', 'All nine & ' + ' & '.join(f'{ranks[m].mean():.2f}' for m in methods) + r' \\',
-              r'\bottomrule', r'\end{tabular}', r'\end{table}', '']
-    path.write_text('\n'.join(lines))
-    return {'avg_rank': ranks.mean().round(3).to_dict(), 'by_task': by_task.round(3).to_dict(orient='index')}
-
-
 # ----------------------------------------------------------------------------- figures
 
 def _curves(history: pd.DataFrame) -> pd.DataFrame:
@@ -219,7 +168,7 @@ def fig_anytime(results, history, fig_dir):
         ranks = wide.rank(axis=1, ascending=False).groupby('step').mean()
         out[model] = ranks.iloc[-1].round(3).to_dict()
         for m in [x for x in MAIN if x in ranks.columns]:
-            ax.plot(ranks.index, ranks[m], label=NAMES[m], color=COLORS[m], lw=1.6 if m == 'ashet_race' else 1.1)
+            ax.plot(ranks.index, ranks[m], label=NAMES[m], color=COLORS[m], lw=1.6 if m == 'simopt_hpo' else 1.1)
         ax.set_title(MODEL_TITLE[model])
         ax.set_xlabel('Evaluations')
         ax.grid(alpha=0.3)
@@ -241,7 +190,7 @@ def fig_convergence(history, fig_dir):
             ax = axes[i][j]
             for m in MAIN:
                 s = c[(c['dataset'] == d) & (c['method'] == m)]
-                ax.plot(s['step'], s['best_so_far'], color=COLORS[m], label=NAMES[m], lw=1.5 if m == 'ashet_race' else 1.0)
+                ax.plot(s['step'], s['best_so_far'], color=COLORS[m], label=NAMES[m], lw=1.5 if m == 'simopt_hpo' else 1.0)
             if i == 0:
                 ax.set_title(d.replace('_', ' '), fontsize=8)
             if j == 0:
@@ -255,65 +204,24 @@ def fig_convergence(history, fig_dir):
     plt.close(fig)
 
 
-def fig_probs(history, fig_dir):
-    cols = ['pG', 'pL', 'pR', 'pC']
-    h = history[history['method'] == 'adaptive_ashet']
-    models = [m for m in ['svm', 'mlp'] if m in set(h['model'])]
-    fig, axes = plt.subplots(1, len(models), figsize=(5.2 * len(models), 3.2), sharey=True, squeeze=False)
-    out = {}
-    for ax, model in zip(axes[0], models):
-        mean = h[h['model'] == model].groupby('iter')[cols].mean()
-        T = mean.index.max()
-        out[model] = {'last_third': mean[mean.index > 2 * T / 3].mean().round(3).to_dict(),
-                      'first_third': mean[mean.index <= T / 3].mean().round(3).to_dict(),
-                      'min_prob': float(h[h['model'] == model][cols].min().min())}
-        for col in cols:
-            ax.plot(mean.index, mean[col], label=col[1])
-        ax.axhline(0.25, color='grey', ls=':', lw=0.8)
-        ax.set_title(MODEL_TITLE[model])
-        ax.set_xlabel('Iteration $t$')
-        ax.grid(alpha=0.3)
-    axes[0][0].set_ylabel('Mean $p_t(a)$')
-    axes[0][-1].legend(frameon=False, title='Action')
-    fig.tight_layout()
-    fig.savefig(fig_dir / 'action_probabilities.pdf')
-    plt.close(fig)
-    shares = (h[h['iter'] > 5].groupby(['model', 'action']).size() / h[h['iter'] > 5].groupby('model').size()).round(3)
-    out['shares_after_burnin'] = {f'{a}_{b}': v for (a, b), v in shares.items()}
-    return out
+def replicate_spread(p0: pd.DataFrame) -> dict:
+    """Spread of the 12-dataset mean over independent replicates (v0.1.0 p0 runs).
 
-
-def fig_p0(p0: pd.DataFrame, fig_dir):
+    In v0.1.0 the initial-probability setting p0 of the adaptive variant was overwritten
+    during burn-in, so its five settings are statistically identical replicates that differ
+    only in seeds and outer splits.
+    """
     mean = p0.groupby(['dataset', 'p0'])['test_score'].mean().unstack('p0').dropna()
-    vals = list(mean.columns)
+    chi2, p = stats.friedmanchisquare(*[mean[c] for c in mean.columns])
     dev = mean.sub(mean.mean(axis=1), axis=0)
-    ranks = mean.rank(axis=1, ascending=False).mean()
-    chi2, p = stats.friedmanchisquare(*[mean[c] for c in vals])
-    fig, (a1, a2) = plt.subplots(1, 2, figsize=(9, 3.3))
-    for d in dev.index:
-        a1.plot(vals, dev.loc[d], color='grey', alpha=0.5, lw=0.8)
-    a1.plot(vals, dev.mean(), color='C0', lw=2, marker='o', label='Mean over datasets')
-    a1.axhline(0, color='black', lw=0.5)
-    a1.set_xlabel('Initial global probability $p_0(G)$')
-    a1.set_ylabel('Deviation from dataset mean')
-    a1.legend(frameon=False, fontsize=8)
-    a2.plot(vals, ranks.values, marker='o')
-    a2.set_xlabel('Initial global probability $p_0(G)$')
-    a2.set_ylabel('Average Friedman rank')
-    a2.set_title(f'Friedman $p={p:.2f}$', fontsize=9)
-    for ax in (a1, a2):
-        ax.grid(alpha=0.3)
-    fig.tight_layout()
-    fig.savefig(fig_dir / 'ablation_p0.pdf')
-    plt.close(fig)
     return {'means': mean.mean().round(4).to_dict(), 'spread': float(mean.mean().max() - mean.mean().min()),
             'friedman_chi2': float(chi2), 'friedman_p': float(p), 'n': int(len(mean)),
             'max_abs_dev': float(dev.abs().max().max())}
 
 
 def race_diagnostics(history: pd.DataFrame, results: pd.DataFrame, fig_dir) -> dict:
-    """How often the final race changed the configuration ASHET-R returns."""
-    h = history[history['method'] == 'ashet_race'].copy()
+    """How often the final race changed the configuration SimOpt-HPO returns."""
+    h = history[history['method'] == 'simopt_hpo'].copy()
     rows = []
     for (model, d, fold), g in h.groupby(['model', 'dataset', 'fold']):
         g = g.sort_values('iter')
@@ -321,7 +229,7 @@ def race_diagnostics(history: pd.DataFrame, results: pd.DataFrame, fig_dir) -> d
         if search.empty or (g['action'] == 'R').sum() == 0:
             continue
         pre = search.loc[search['score_mean'].idxmax(), 'config']
-        # ASHET-R returns the configuration with the highest pooled mean over the whole archive
+        # SimOpt-HPO returns the configuration with the highest pooled mean over the whole archive
         # (equal-size evaluation blocks, so the pooled mean is the mean of the block means).
         sc = g.groupby('config')['score_mean'].agg(['mean', 'size'])
         final = sc['mean'].idxmax()
@@ -351,8 +259,10 @@ def main():
     fig_dir, tab_dir = out / 'figures', out / 'tables'
     fig_dir.mkdir(parents=True, exist_ok=True)
     tab_dir.mkdir(parents=True, exist_ok=True)
-    results = pd.read_csv(a.suite_dir / 'results.csv')
-    history = pd.read_csv(a.suite_dir / 'history.csv')
+    results = pd.read_csv(a.suite_dir / 'results.csv').replace({'method': LEGACY_NAMES})
+    history = pd.read_csv(a.suite_dir / 'history.csv').replace({'method': LEGACY_NAMES})
+    results = results[results['method'].isin(MAIN)]
+    history = history[history['method'].isin(MAIN)]
     S = {}
 
     for model in sorted(results['model'].unique()):
@@ -362,11 +272,9 @@ def main():
         if model == 'pooled':
             r = r.assign(dataset=r['model'] + ':' + r['dataset'])
         mat = matrix(r, MAIN)
-        S[f'main_{model}'] = test_block(mat, 'ashet_race', a.alpha)
+        S[f'main_{model}'] = test_block(mat, 'simopt_hpo', a.alpha)
         task_of = r.groupby('dataset')['task'].first()
         S[f'main_{model}']['avg_rank_by_task'] = mat.rank(axis=1, ascending=False).groupby(task_of).mean().round(3).to_dict(orient='index')
-    S['variants'] = variants_table(results, tab_dir / 'variants.tex', a.alpha)
-    S['dev'] = dev_table(a.dev_dir, tab_dir / 'dev_suite.tex')
     gap = (results['inner_best_score'] - results['test_score']).groupby([results['model'], results['method']]).mean()
     S['optimism_gap'] = {f'{mo}:{me}': round(float(v), 4) for (mo, me), v in gap.items()}
     best_raw = (history.groupby(['model', 'dataset', 'fold', 'method'])['score_mean'].max()
@@ -376,10 +284,9 @@ def main():
     fig_cd(results, fig_dir, a.alpha)
     S['anytime_final_rank'] = fig_anytime(results, history, fig_dir)
     fig_convergence(history, fig_dir)
-    S['controller'] = fig_probs(history, fig_dir)
     S['race'] = race_diagnostics(history, results, fig_dir)
     if (a.suite_dir / 'p0_results.csv').exists():
-        S['p0'] = fig_p0(pd.read_csv(a.suite_dir / 'p0_results.csv'), fig_dir)
+        S['replicate_spread'] = replicate_spread(pd.read_csv(a.suite_dir / 'p0_results.csv'))
     S['n_datasets'] = results.groupby('model')['dataset'].nunique().to_dict()
     S['tasks'] = results.groupby('task')['dataset'].nunique().to_dict()
 
