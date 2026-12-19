@@ -1,0 +1,19 @@
+{
+  "latex-workshop.latex.tools": [
+    {
+      "name": "latexmk",
+      "command": "/Users/mehdimashayekhi/Library/TinyTeX/bin/universal-darwin/latexmk",
+      "args": [
+        "-synctex=1",
+        "-interaction=nonstopmode",
+        "-file-line-error",
+        "-pdf",
+        "-outdir=%OUTDIR%",
+        "%DOC%"
+      ],
+      "env": {
+        "PATH": "/Users/mehdimashayekhi/Library/TinyTeX/bin/universal-darwin:/usr/local/bin:/usr/bin:/bin"
+      }
+    }
+  ]
+}
