@@ -1,9 +1,7 @@
 
 import json
 import logging
-import math
 import re
-from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
@@ -100,67 +98,29 @@ def config_to_key(config: Dict[str, Any]) -> str:
     return json.dumps({k: _to_builtin(v) for k, v in sorted(config.items())}, sort_keys=True)
 
 
-def sample_from_spec(spec: 'FloatParam | IntParam | CategoricalParam', rng: np.random.Generator, center=None, frac: float = 0.15):
+def sample_from_spec(spec: 'FloatParam | IntParam | CategoricalParam', rng: np.random.Generator):
+    """Draw one value from the base distribution of a parameter.
+
+    Uniform on linear-scale floats and integers, log-uniform on log-scale floats,
+    uniform over categories.
+    """
     if isinstance(spec, FloatParam):
-        low, high = spec.low, spec.high
-        if center is None:
-            if spec.log:
-                return float(np.exp(rng.uniform(np.log(low), np.log(high))))
-            return float(rng.uniform(low, high))
-        span = (np.log(high) - np.log(low)) if spec.log else (high - low)
         if spec.log:
-            c = np.log(float(center))
-            lo = max(np.log(low), c - frac * span)
-            hi = min(np.log(high), c + frac * span)
-            return float(np.exp(rng.uniform(lo, hi)))
-        lo = max(low, float(center) - frac * span)
-        hi = min(high, float(center) + frac * span)
-        return float(rng.uniform(lo, hi))
+            return float(np.exp(rng.uniform(np.log(spec.low), np.log(spec.high))))
+        return float(rng.uniform(spec.low, spec.high))
     if isinstance(spec, IntParam):
-        low, high = spec.low, spec.high
-        if center is None:
-            return int(rng.integers(low, high + 1))
-        span = high - low
-        lo = max(low, int(round(center - frac * span)))
-        hi = min(high, int(round(center + frac * span)))
-        return int(rng.integers(lo, hi + 1))
+        return int(rng.integers(spec.low, spec.high + 1))
     if isinstance(spec, CategoricalParam):
+        # Kept exactly as in v0.1.0: the hasattr check consumes one draw and the value is
+        # the next one. Changing it would shift the random stream and break bit-for-bit
+        # reproduction of the published benchmark.
         choices = spec.choices
-        if center is not None and center in choices and rng.random() < 0.5:
-            return center
         return rng.choice(choices).item() if hasattr(rng.choice(choices), 'item') else rng.choice(choices)
     raise ValueError(f'Unknown spec type: {type(spec)}')
 
 
 def sample_global(space: SearchSpace, rng: np.random.Generator) -> Dict[str, Any]:
     return {k: sample_from_spec(v, rng) for k, v in space.items()}
-
-
-def sample_local(space: SearchSpace, incumbent: Dict[str, Any], rng: np.random.Generator, frac: float = 0.15):
-    return {k: sample_from_spec(space[k], rng, center=incumbent[k], frac=frac) for k in space}
-
-
-def build_choice_space(space: SearchSpace, elite: List[Dict[str, Any]]) -> SearchSpace:
-    if not elite:
-        return space
-    out: Dict[str, Any] = {}
-    for k, spec in space.items():
-        vals = [e[k] for e in elite]
-        if isinstance(spec, (FloatParam, IntParam)):
-            arr = np.asarray(vals, dtype=float)
-            lo = max(float(spec.low), float(np.quantile(arr, 0.2)))
-            hi = min(float(spec.high), float(np.quantile(arr, 0.8)))
-            if lo >= hi:
-                lo, hi = float(spec.low), float(spec.high)
-            if isinstance(spec, IntParam):
-                out[k] = IntParam(low=int(np.floor(lo)), high=int(np.ceil(hi)))
-            else:
-                out[k] = FloatParam(low=float(lo), high=float(hi), log=spec.log)
-        else:
-            counts = pd.Series(vals).value_counts()
-            keep = list(counts.index[: max(1, math.ceil(len(counts) / 2))])
-            out[k] = CategoricalParam(choices=keep)
-    return SearchSpace(params=out)
 
 
 SINGLE_LABEL_METRICS = ('accuracy', 'balanced_accuracy')
@@ -290,7 +250,7 @@ def run_random_search(
 
 
 class _TPEProposer:
-    """Optuna TPE sampler driven through ask/tell, used as ASHET's global proposal."""
+    """Optuna TPE sampler driven through ask/tell, used for SimOpt-HPO's search phase."""
 
     def __init__(self, space: SearchSpace, seed: int):
         import optuna
@@ -317,361 +277,6 @@ class _TPEProposer:
     def add(self, cfg: Dict[str, Any], value: float) -> None:
         params = {k: _to_builtin(v) for k, v in cfg.items()}
         self.study.add_trial(self._optuna.trial.create_trial(params=params, distributions=self.dists, value=float(value)))
-
-
-def run_adaptive_ashet(
-    estimator_builder: Callable[[Dict[str, Any], int], Any],
-    space: SearchSpace,
-    X,
-    y,
-    n_iter: int = 40,
-    inner_splits: int = 3,
-    inner_repeats: int = 1,
-    seed: int = 0,
-    metric: str = 'accuracy',
-    p0: Optional[Dict[str, float]] = None,
-    min_prob: float = 0.05,
-    local_frac: float = 0.15,
-    burn_in: int = 5,
-    reward_window: int = 8,
-    elite_frac: float = 0.2,
-    temperature: float = 0.2,
-    cv_workers: int = 1,
-    floor_schedule: str = 'constant',
-    floor_scale: float = 0.1,
-    global_proposal: str = 'uniform',
-    uniform_global_prob: float = 0.2,
-    crn: bool = False,
-) -> SearchResult:
-    """Adaptive ASHET search.
-
-    ``floor_schedule`` controls the per-action probability floor:
-
-    * ``'constant'`` (default): ``p_t(a) >= min_prob`` for all t (original behaviour).
-    * ``'log'``: the decaying floor ``eps_t = min(0.2, floor_scale / log(t + 2))`` with the
-      simplex projection ``p_t(a) = eps_t + (1 - 4 eps_t) * p~_t(a)``. Here
-      ``eps_t -> 0`` while ``sum_t eps_t = infinity``.
-
-    ``global_proposal`` controls how the global action G proposes a configuration:
-
-    * ``'uniform'`` (default): a draw from the base distribution (original behaviour).
-    * ``'tpe'``: after burn-in, G asks an Optuna TPE sampler for a configuration, except
-      with probability ``uniform_global_prob``, when it draws from the base distribution
-      instead. Every configuration therefore keeps positive global mass. The sampler is
-      told the first score of every new configuration, whichever action proposed it.
-
-    ``crn=True`` uses common random numbers: the first evaluation of every new
-    configuration uses one shared inner CV partition and shared training seeds, so new
-    configurations are compared on paired scores. Refinement (R) always uses a fresh,
-    independent partition, so replications of a configuration stay independent.
-    """
-    if floor_schedule not in ('constant', 'log'):
-        raise ValueError("floor_schedule must be 'constant' or 'log'")
-    if global_proposal not in ('uniform', 'tpe'):
-        raise ValueError("global_proposal must be 'uniform' or 'tpe'")
-    if p0 is None:
-        p0 = {'G': 0.45, 'L': 0.20, 'R': 0.15, 'C': 0.20}
-    rng = np.random.default_rng(seed)
-    archive = {}
-    rewards = {a: deque([0.0], maxlen=reward_window) for a in ['G', 'L', 'R', 'C']}
-    probs = p0.copy()
-    rows = []
-    incumbent_key = None
-    tpe = _TPEProposer(space, seed) if global_proposal == 'tpe' else None
-
-    for t in range(1, n_iter + 1):
-        if len(archive) < burn_in or incumbent_key is None:
-            action = 'G'
-        else:
-            p = np.array([probs[a] for a in ['G', 'L', 'R', 'C']], dtype=float)
-            p = p / p.sum()
-            action = rng.choice(['G', 'L', 'R', 'C'], p=p).item()
-
-        tpe_trial = None
-        if action == 'R' and incumbent_key is not None:
-            cfg = archive[incumbent_key]['config']
-        elif action == 'L' and incumbent_key is not None:
-            cfg = sample_local(space, archive[incumbent_key]['config'], rng, frac=local_frac)
-        elif action == 'C' and len(archive) >= burn_in:
-            ranked = sorted(archive.values(), key=lambda z: z['mean'], reverse=True)
-            m = max(1, int(np.ceil(elite_frac * len(ranked))))
-            choice_space = build_choice_space(space, [z['config'] for z in ranked[:m]])
-            cfg = sample_global(choice_space, rng)
-        else:
-            action = 'G'
-            if tpe is not None and len(archive) >= burn_in and rng.random() >= uniform_global_prob:
-                tpe_trial, cfg = tpe.ask()
-            else:
-                cfg = sample_global(space, rng)
-
-        key = config_to_key(cfg)
-        is_new = key not in archive
-        if crn and is_new:
-            eval_seed = seed + 2000  # one shared partition for every first evaluation
-        elif crn:
-            eval_seed = seed + 1_000_000 + 10_000 * t  # fresh partition for replications
-        else:
-            eval_seed = seed + 2000 + t
-
-        prev_best = archive[incumbent_key]['mean'] if incumbent_key is not None else -np.inf
-        mean_score, std_score, fold_scores = crossval_score(
-            estimator_builder,
-            cfg,
-            X,
-            y,
-            inner_splits,
-            inner_repeats,
-            eval_seed,
-            metric,
-            cv_workers,
-        )
-        if not is_new:
-            archive[key]['scores'].extend(fold_scores)
-            archive[key]['mean'] = float(np.mean(archive[key]['scores']))
-            archive[key]['std'] = float(np.std(archive[key]['scores']))
-        else:
-            archive[key] = {'config': cfg, 'scores': list(fold_scores), 'mean': mean_score, 'std': std_score}
-        if tpe is not None:
-            if tpe_trial is not None:
-                tpe.tell(tpe_trial, mean_score)
-            elif is_new:
-                tpe.add(cfg, mean_score)
-
-        incumbent_key = max(archive, key=lambda k: archive[k]['mean'])
-        new_best = archive[incumbent_key]['mean']
-        reward = max(0.0, new_best - (prev_best if np.isfinite(prev_best) else 0.0))
-        rewards[action].append(reward)
-
-        utility = np.array([np.mean(rewards[a]) for a in ['G', 'L', 'R', 'C']], dtype=float)
-        utility = utility - utility.max()
-        raw = np.exp(utility / max(temperature, 1e-6))
-        raw = raw / raw.sum()
-        if floor_schedule == 'log':
-            eps = min(0.2, floor_scale / math.log(t + 2))
-            raw = eps + (1.0 - 4.0 * eps) * raw
-        else:
-            raw = np.maximum(raw, min_prob)
-            raw = raw / raw.sum()
-        probs = {a: float(raw[i]) for i, a in enumerate(['G', 'L', 'R', 'C'])}
-
-        rows.append({
-            'iter': t,
-            'action': action,
-            'score_mean': mean_score,
-            'score_std': std_score,
-            'best_so_far': new_best,
-            'pG': probs['G'],
-            'pL': probs['L'],
-            'pR': probs['R'],
-            'pC': probs['C'],
-            'config': json.dumps(cfg),
-        })
-
-    best = archive[incumbent_key]
-    return SearchResult(best_config=best['config'], best_score=best['mean'], history=pd.DataFrame(rows))
-
-
-# ---------------------------------------------------------------------------
-# ASHET v2: shrinkage incumbent, surrogate-screened proposals, racing refinement
-# ---------------------------------------------------------------------------
-
-_ACTIONS = ('G', 'L', 'R', 'C')
-
-
-def _encode_config(space: SearchSpace, cfg: Dict[str, Any]) -> np.ndarray:
-    """Map a configuration to [0, 1]^d (log scale where declared, one-hot categoricals)."""
-    feats: List[float] = []
-    for k, spec in space.items():
-        v = cfg[k]
-        if isinstance(spec, FloatParam):
-            if spec.log:
-                lo, hi, x = np.log(spec.low), np.log(spec.high), np.log(float(v))
-            else:
-                lo, hi, x = float(spec.low), float(spec.high), float(v)
-            feats.append((x - lo) / (hi - lo) if hi > lo else 0.0)
-        elif isinstance(spec, IntParam):
-            feats.append((float(v) - spec.low) / max(1, spec.high - spec.low))
-        else:
-            feats.extend(1.0 if v == c else 0.0 for c in spec.choices)
-    return np.asarray(feats, dtype=float)
-
-
-def _posterior_means(archive: Dict[str, Dict[str, Any]], elite_frac: float) -> Dict[str, float]:
-    """Empirical-Bayes posterior means of mu(h), one value per archive entry.
-
-    Each evaluation of h contributes one block mean. The noise variance of a block
-    mean is estimated from configurations with repeated evaluations when there are
-    enough of them, otherwise from the within-evaluation fold variance. The normal
-    prior is fitted to the elite (the contenders, where the winner's curse acts).
-    As the number of evaluations of h grows the shrinkage vanishes, so the
-    posterior mean is a consistent estimator of mu(h).
-    """
-    keys = list(archive)
-    n = np.array([len(archive[k]['blocks']) for k in keys], dtype=float)
-    m = np.array([float(np.mean(archive[k]['blocks'])) for k in keys])
-    if len(keys) < 3:
-        return dict(zip(keys, m))
-
-    rep = [archive[k]['blocks'] for k in keys if len(archive[k]['blocks']) >= 2]
-    df = sum(len(b) - 1 for b in rep)
-    if df >= 3:
-        sigma2 = sum(float(np.var(b, ddof=1)) * (len(b) - 1) for b in rep) / df
-    else:
-        fold_var = [float(np.var(archive[k]['scores'])) for k in keys]
-        per_block = max(1, archive[keys[0]]['block_size'])
-        sigma2 = float(np.median(fold_var)) / per_block
-    sigma2 = max(sigma2, 1e-8)
-
-    order = np.argsort(-m)
-    n_elite = max(3, int(math.ceil(elite_frac * len(keys))))
-    elite = order[:n_elite]
-    mu0 = float(np.mean(m[elite]))
-    tau2 = max(float(np.var(m[elite])) - sigma2 / float(np.mean(n[elite])), sigma2 / 4.0, 1e-8)
-
-    w = tau2 / (tau2 + sigma2 / n)
-    post = w * m + (1.0 - w) * mu0
-    # Configurations far below the elite are not shrunk upward: the prior describes contenders only.
-    post = np.where(m < np.min(m[elite]), m, post)
-    return dict(zip(keys, post))
-
-
-def _surrogate_pick(
-    space: SearchSpace,
-    archive: Dict[str, Dict[str, Any]],
-    candidates: List[Dict[str, Any]],
-    rng: np.random.Generator,
-    kappa: float,
-) -> Dict[str, Any]:
-    """Pick the candidate with the highest extra-trees UCB (mean + kappa * between-tree std)."""
-    from sklearn.ensemble import ExtraTreesRegressor
-
-    keys = list(archive)
-    X = np.vstack([_encode_config(space, archive[k]['config']) for k in keys])
-    y = np.array([float(np.mean(archive[k]['blocks'])) for k in keys])
-    w = np.array([len(archive[k]['blocks']) for k in keys], dtype=float)
-    model = ExtraTreesRegressor(
-        n_estimators=48, min_samples_leaf=2, random_state=int(rng.integers(2**31 - 1)),
-    )
-    model.fit(X, y, sample_weight=w)
-    Xc = np.vstack([_encode_config(space, c) for c in candidates])
-    per_tree = np.stack([t.predict(Xc) for t in model.estimators_])
-    acq = per_tree.mean(axis=0) + kappa * per_tree.std(axis=0)
-    return candidates[int(np.argmax(acq))]
-
-
-def run_ashet_v2(
-    estimator_builder: Callable[[Dict[str, Any], int], Any],
-    space: SearchSpace,
-    X,
-    y,
-    n_iter: int = 40,
-    inner_splits: int = 3,
-    inner_repeats: int = 1,
-    seed: int = 0,
-    metric: str = 'accuracy',
-    min_prob: float = 0.05,
-    temperature: float = 0.25,
-    reward_window: int = 8,
-    burn_in: Optional[int] = None,
-    local_frac: float = 0.15,
-    elite_frac: float = 0.2,
-    uniform_global_prob: float = 0.3,
-    n_candidates: int = 128,
-    kappa: float = 1.0,
-    n_contenders: int = 3,
-    cv_workers: int = 1,
-) -> SearchResult:
-    """ASHET v2.
-
-    Same four actions and the same constant probability floor as
-    :func:`run_adaptive_ashet` (so every action is still selected infinitely often),
-    with four changes:
-
-    * the incumbent is the arg-max of an empirical-Bayes posterior mean, not of the raw mean;
-    * G, L and C draw ``n_candidates`` proposals from their region and evaluate the one an
-      extra-trees surrogate rates best; with probability ``uniform_global_prob`` G instead
-      evaluates a plain uniform draw, so every configuration keeps positive global mass;
-    * R re-evaluates the least-replicated of the ``n_contenders`` best configurations;
-    * rewards are binary and scale-free: a new configuration earns 1 if it enters the elite,
-      a refinement earns 1 if it changes the identity of the incumbent.
-    """
-    rng = np.random.default_rng(seed)
-    if burn_in is None:
-        burn_in = max(5, len(space) + 2)
-    archive: Dict[str, Dict[str, Any]] = {}
-    rewards = {a: deque([0.5], maxlen=reward_window) for a in _ACTIONS}
-    probs = np.full(4, 0.25)
-    rows = []
-    incumbent_key: Optional[str] = None
-    post: Dict[str, float] = {}
-
-    for t in range(1, n_iter + 1):
-        if len(archive) < burn_in:
-            action = 'G'
-        else:
-            action = _ACTIONS[int(rng.choice(4, p=probs))]
-
-        guided = len(archive) >= burn_in
-        if action == 'R':
-            contenders = sorted(post, key=post.get, reverse=True)[:n_contenders]
-            cfg = archive[min(contenders, key=lambda k: (len(archive[k]['blocks']), -post[k]))]['config']
-        elif action == 'L':
-            inc = archive[incumbent_key]['config']
-            cands = [sample_local(space, inc, rng, frac=local_frac) for _ in range(n_candidates)]
-            cfg = _surrogate_pick(space, archive, cands, rng, kappa)
-        elif action == 'C':
-            ranked = sorted(post, key=post.get, reverse=True)
-            m = max(2, int(np.ceil(elite_frac * len(ranked))))
-            choice_space = build_choice_space(space, [archive[k]['config'] for k in ranked[:m]])
-            cands = [sample_global(choice_space, rng) for _ in range(n_candidates)]
-            cfg = _surrogate_pick(space, archive, cands, rng, kappa)
-        elif guided and rng.random() >= uniform_global_prob:
-            cands = [sample_global(space, rng) for _ in range(n_candidates)]
-            cfg = _surrogate_pick(space, archive, cands, rng, kappa)
-        else:
-            cfg = sample_global(space, rng)
-
-        mean_score, std_score, fold_scores = crossval_score(
-            estimator_builder, cfg, X, y, inner_splits, inner_repeats,
-            seed + 2000 + t, metric, cv_workers,
-        )
-        key = config_to_key(cfg)
-        is_new = key not in archive
-        if is_new:
-            archive[key] = {'config': cfg, 'scores': [], 'blocks': [], 'block_size': len(fold_scores)}
-        archive[key]['scores'].extend(fold_scores)
-        archive[key]['blocks'].append(mean_score)
-
-        prev_incumbent = incumbent_key
-        post = _posterior_means(archive, elite_frac)
-        incumbent_key = max(post, key=post.get)
-
-        if len(archive) > burn_in or action != 'G':
-            if is_new:
-                n_elite = max(1, int(math.ceil(elite_frac * len(post))))
-                elite = set(sorted(post, key=post.get, reverse=True)[:n_elite])
-                reward = 1.0 if key in elite else 0.0
-            else:
-                reward = 1.0 if incumbent_key != prev_incumbent else 0.0
-            rewards[action].append(reward)
-
-        utility = np.array([np.mean(rewards[a]) for a in _ACTIONS])
-        raw = np.exp((utility - utility.max()) / max(temperature, 1e-6))
-        raw = np.maximum(raw / raw.sum(), min_prob)
-        probs = raw / raw.sum()
-
-        rows.append({
-            'iter': t,
-            'action': action,
-            'score_mean': mean_score,
-            'score_std': std_score,
-            'best_so_far': post[incumbent_key],
-            'pG': probs[0], 'pL': probs[1], 'pR': probs[2], 'pC': probs[3],
-            'config': json.dumps(cfg),
-        })
-
-    best = archive[incumbent_key]
-    return SearchResult(best_config=best['config'], best_score=post[incumbent_key], history=pd.DataFrame(rows))
 
 
 def run_optuna_tpe(
@@ -1055,7 +660,7 @@ def run_dehb(
     return SearchResult(best_config=best_config, best_score=best_score, history=pd.DataFrame(rows))
 
 
-def run_ashet_race(
+def run_simopt_hpo(
     estimator_builder: Callable[[Dict[str, Any], int], Any],
     space: SearchSpace,
     X,
@@ -1070,14 +675,20 @@ def run_ashet_race(
     uniform_global_prob: float = 0.1,
     cv_workers: int = 1,
 ) -> SearchResult:
-    """Prototype: TPE search followed by a replication race among the finalists.
+    """SimOpt-HPO: TPE search, then a replication race among the finalists.
 
-    Phase 1 (the first ``(1 - race_frac) * n_iter`` evaluations) proposes every new
-    configuration with Optuna's TPE, except with probability ``uniform_global_prob``,
-    when it draws from the base distribution (so every configuration keeps positive
-    mass). Phase 2 spends the rest of the budget re-evaluating, on fresh independent
-    partitions, the least-replicated of the ``n_contenders`` configurations with the
-    highest pooled mean, and returns the one with the highest pooled mean at the end.
+    Search phase (the first ``round((1 - race_frac) * n_iter)`` evaluations): every new
+    configuration is proposed by Optuna's TPE, except with probability
+    ``uniform_global_prob``, when it is drawn from the base distribution, so every
+    configuration keeps positive probability. Every search evaluation is told to TPE.
+
+    Race phase (the rest of the budget): the ``n_contenders`` configurations with the
+    highest pooled mean are the finalists, and the least-replicated of them is
+    re-evaluated on a fresh, independent partition with fresh training seeds.
+
+    Returns the configuration with the highest pooled mean over all its evaluations,
+    and that pooled mean as ``best_score``. The history's ``action`` column is ``'T'``
+    (TPE proposal), ``'G'`` (uniform draw) or ``'R'`` (race replication).
     """
     rng = np.random.default_rng(seed)
     tpe = _TPEProposer(space, seed)
@@ -1129,15 +740,6 @@ def run_ashet_race(
     return SearchResult(best_config=best['config'], best_score=best['mean'], history=pd.DataFrame(rows))
 
 
-# Named ASHET variants: keyword overrides of run_adaptive_ashet's defaults.
-ASHET_VARIANTS: Dict[str, Dict[str, Any]] = {
-    'ashet_tpe_crn': {'global_proposal': 'tpe', 'crn': True},
-    'ashet_tpe': {'global_proposal': 'tpe'},
-    'ashet_crn': {'crn': True},
-    'ashet_logfloor': {'floor_schedule': 'log'},
-}
-
-
 def run_search_method(
     method: str,
     estimator_builder: Callable[[Dict[str, Any], int], Any],
@@ -1151,66 +753,15 @@ def run_search_method(
     metric: str,
     smac_output_root: Optional[Path] = None,
     run_name: Optional[str] = None,
-    adaptive_p0_global: Optional[float] = None,
     cv_workers: int = 1,
     smac_n_workers: Optional[int] = None,
     smac_walltime_limit: Optional[float] = None,
     smac_trial_walltime_limit: Optional[float] = None,
 ) -> SearchResult:
-    if method == 'adaptive_ashet':
-        p0 = None
-        if adaptive_p0_global is not None:
-            remaining = max(0.0, 1.0 - float(adaptive_p0_global))
-            p0 = {
-                'G': float(adaptive_p0_global),
-                'L': remaining / 3.0,
-                'R': remaining / 3.0,
-                'C': remaining / 3.0,
-            }
-        return run_adaptive_ashet(
-            estimator_builder,
-            space,
-            X,
-            y,
-            n_iter=n_iter,
-            inner_splits=inner_splits,
-            inner_repeats=inner_repeats,
-            seed=seed,
-            metric=metric,
-            p0=p0,
-            cv_workers=cv_workers,
-        )
-    if method in ASHET_VARIANTS:
-        return run_adaptive_ashet(
-            estimator_builder,
-            space,
-            X,
-            y,
-            n_iter=n_iter,
-            inner_splits=inner_splits,
-            inner_repeats=inner_repeats,
-            seed=seed,
-            metric=metric,
-            cv_workers=cv_workers,
-            **ASHET_VARIANTS[method],
-        )
-    if method == 'ashet_race':
-        return run_ashet_race(
+    if method == 'simopt_hpo':
+        return run_simopt_hpo(
             estimator_builder, space, X, y, n_iter=n_iter, inner_splits=inner_splits,
             inner_repeats=inner_repeats, seed=seed, metric=metric, cv_workers=cv_workers,
-        )
-    if method == 'ashet_v2':
-        return run_ashet_v2(
-            estimator_builder,
-            space,
-            X,
-            y,
-            n_iter=n_iter,
-            inner_splits=inner_splits,
-            inner_repeats=inner_repeats,
-            seed=seed,
-            metric=metric,
-            cv_workers=cv_workers,
         )
     if method == 'random_search':
         return run_random_search(
@@ -1304,7 +855,6 @@ def nested_cv_benchmark(
     metric: str = 'accuracy',
     label: str = 'dataset',
     output_dir: Optional[Path] = None,
-    adaptive_p0_global: Optional[float] = None,
     cv_workers: int = 1,
     smac_n_workers: Optional[int] = None,
     smac_walltime_limit: Optional[float] = None,
@@ -1367,7 +917,6 @@ def nested_cv_benchmark(
                 metric=metric,
                 smac_output_root=smac_output_root,
                 run_name=f'{label}__nested_fold_{fold_id}__{method}',
-                adaptive_p0_global=adaptive_p0_global,
                 cv_workers=cv_workers,
                 smac_n_workers=smac_n_workers,
                 smac_walltime_limit=smac_walltime_limit,
@@ -1419,7 +968,6 @@ def repeated_holdout_benchmark(
     metric: str = 'accuracy',
     label: str = 'dataset',
     output_dir: Optional[Path] = None,
-    adaptive_p0_global: Optional[float] = None,
     cv_workers: int = 1,
     smac_n_workers: Optional[int] = None,
     smac_walltime_limit: Optional[float] = None,
@@ -1483,7 +1031,6 @@ def repeated_holdout_benchmark(
                 metric=metric,
                 smac_output_root=smac_output_root,
                 run_name=f'{label}__holdout_repeat_{rep}__{method}',
-                adaptive_p0_global=adaptive_p0_global,
                 cv_workers=cv_workers,
                 smac_n_workers=smac_n_workers,
                 smac_walltime_limit=smac_walltime_limit,

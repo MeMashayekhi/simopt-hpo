@@ -2,23 +2,30 @@
 
 Simulation-optimization hyperparameter search for **noisy** objectives.
 
-Validation loss of a model depends on random data splits and stochastic training, so
-hyperparameter optimization (HPO) is a noisy problem. `simopt-hpo` treats it as a
-simulation-optimization problem and implements **adaptive ASHET** (Adaptive
-Simulation-optimization Hyperparameter Exploration-exploitation Tradeoff). The search
-adaptively reallocates effort among four actions (global, local, incumbent refinement and
-choice-set search) using online performance feedback, while every action keeps a
-probability floor so that the convergence conditions of the simulation-optimization
-formulation continue to hold.
+The validation score of a model depends on the random data split and on stochastic
+training, so hyperparameter optimization (HPO) is a noisy problem: the configuration with
+the best single score is often a lucky one, and its score is optimistic. `simopt-hpo`
+treats HPO as a simulation-optimization problem and implements **SimOpt-HPO**, a
+search-then-race procedure:
+
+1. **Search** (80% of the budget by default). Optuna's TPE proposes new configurations;
+   with a small probability a configuration is drawn uniformly instead, so every
+   configuration keeps positive probability.
+2. **Race** (the rest). The three configurations with the highest pooled mean are
+   re-evaluated on fresh, independent data splits, the least-replicated first.
+
+It returns the configuration with the highest pooled mean and reports that mean, which is
+far less optimistic than a best-of-many single score. On finite search spaces the returned
+configuration is consistent as the budget grows.
 
 The package also contains a nested cross-validation / repeated-holdout benchmark harness
-and baselines (Random Search, Optuna/TPE, SMAC3, BOHB, DEHB).
+and baselines (random search, Optuna TPE, SMAC3, BOHB, DEHB).
 
 ## Install
 
 ```bash
-pip install simopt-hpo                 # core: numpy, pandas, scikit-learn
-pip install "simopt-hpo[baselines]"    # + Optuna, SMAC3 for baseline comparisons
+pip install simopt-hpo                 # core: numpy, pandas, scikit-learn, optuna
+pip install "simopt-hpo[baselines]"    # + SMAC3 and ConfigSpace for SMAC3/BOHB baselines
 ```
 
 With uv: `uv add simopt-hpo`.
@@ -27,20 +34,27 @@ With uv: `uv add simopt-hpo`.
 
 ```python
 from sklearn.datasets import load_breast_cancer
-from simopt_hpo import SVC_SPACE, run_adaptive_ashet, svc_builder
+from simopt_hpo import SVC_SPACE, run_simopt_hpo, svc_builder
 
 X, y = load_breast_cancer(return_X_y=True)
-result = run_adaptive_ashet(svc_builder, SVC_SPACE, X, y, n_iter=40, seed=0)
+result = run_simopt_hpo(svc_builder, SVC_SPACE, X, y, n_iter=40, seed=0)
 print(result.best_config, result.best_score)
-print(result.history.tail())   # per-iteration actions and action probabilities
+print(result.history.tail())   # action: T (TPE), G (uniform draw), R (race replication)
 ```
+
+Options: `race_frac` (share of the budget spent racing, default 0.2), `n_contenders`
+(finalists, default 3), `uniform_global_prob` (uniform-draw probability in the search
+phase, default 0.1), `inner_splits` and `inner_repeats` (the cross-validation used for each
+evaluation), and `metric`.
 
 Define your own search space with `SearchSpace`, `FloatParam`, `IntParam` and
 `CategoricalParam`, and pass any `builder(config, seed) -> sklearn-style estimator`.
 
-`floor_schedule='log'` uses the decaying floor `eps_t = min(0.2, floor_scale / log(t + 2))`
-with the simplex projection `p_t(a) = eps_t + (1 - 4 eps_t) p~_t(a)`; the default
-`'constant'` keeps `p_t(a) >= min_prob`.
+## Earlier versions
+
+Version 0.1.0 also contained the development-stage variants (an adaptive four-action
+controller and its TPE/common-random-numbers variants), and named SimOpt-HPO `ashet_race`.
+They were removed in 0.2.0; check out the `v0.1.0` tag of the repository to use them. SimOpt-HPO itself gives identical results in both versions for the same seed.
 
 ## Reproducing the paper experiments
 

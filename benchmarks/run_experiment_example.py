@@ -33,8 +33,8 @@ from plot_results import generate_plots
 
 log = logging.getLogger(__name__)
 
-ALL_METHODS = ['adaptive_ashet', 'ashet_logfloor', 'ashet_race', 'ashet_tpe_crn', 'ashet_tpe', 'ashet_crn', 'ashet_v2', 'random_search', 'optuna_tpe', 'bohb', 'dehb', 'smac3']
-COMPREHENSIVE_METHODS = ['adaptive_ashet', 'random_search', 'optuna_tpe', 'bohb']
+ALL_METHODS = ['simopt_hpo', 'random_search', 'optuna_tpe', 'bohb', 'dehb', 'smac3']
+COMPREHENSIVE_METHODS = ['simopt_hpo', 'random_search', 'optuna_tpe', 'bohb']
 if sys.version_info < (3, 13):
     COMPREHENSIVE_METHODS.append('dehb')
 COMPREHENSIVE_METHODS.append('smac3')
@@ -65,7 +65,7 @@ TABULAR_DATASETS: tuple[DatasetSpec, ...] = (
 ALL_DATASET_LABELS = [d.label for d in TABULAR_DATASETS]
 
 
-# Small offline inputs for trying ASHET without downloading anything from OpenML.
+# Small offline inputs for trying SimOpt-HPO without downloading anything from OpenML.
 # Each loader returns (X, y) with an integer-encoded target.
 def _sklearn_loader(loader):
     return lambda: tuple(loader(return_X_y=True))
@@ -76,7 +76,7 @@ EXAMPLE_LOADERS = {
     'wine': _sklearn_loader(load_wine),
     'breast_cancer': _sklearn_loader(load_breast_cancer),
     'digits': _sklearn_loader(load_digits),
-    # Noisy labels (flip_y) make the objective stochastic, which is the setting ASHET targets.
+    # Noisy labels (flip_y) make the objective stochastic, which is the setting SimOpt-HPO targets.
     'synthetic_noisy': lambda: make_classification(
         n_samples=800, n_features=20, n_informative=6, n_redundant=4,
         flip_y=0.15, class_sep=0.8, random_state=0),
@@ -85,7 +85,7 @@ EXAMPLE_LOADERS = {
 EXAMPLE_DATASET_LABELS = list(EXAMPLE_LOADERS)
 PROFILE_DEFAULTS = {
     'standard': {
-        'methods': ['adaptive_ashet', 'random_search'],
+        'methods': ['simopt_hpo', 'random_search'],
         'datasets': ALL_DATASET_LABELS,
         'svc_outer_splits': 5,
         'svc_inner_splits': 3,
@@ -102,9 +102,9 @@ PROFILE_DEFAULTS = {
         'mlp_metric': 'accuracy',
     },
     'examples': {
-        # ASHET only, on the offline example inputs, with a small budget.
+        # SimOpt-HPO only, on the offline example inputs, with a small budget.
         # Add your own data with --csv PATH TARGET_COLUMN.
-        'methods': ['adaptive_ashet'],
+        'methods': ['simopt_hpo'],
         'datasets': EXAMPLE_DATASET_LABELS,
         'svc_outer_splits': 3,
         'svc_inner_splits': 3,
@@ -225,14 +225,14 @@ def _order_methods(methods: list[str]) -> list[str]:
     # expensive optimizers first. Within each per-dataset worker thread the
     # method loop runs sequentially, so running SMAC3/BOHB first keeps the
     # dataset-level worker pool saturated with heavy work early and leaves the
-    # cheap methods (random/adaptive) for the straggler tail. This avoids the
+    # cheap methods (random search, SimOpt-HPO) for the straggler tail. This avoids the
     # late-run CPU drop caused by a single slow SMAC3 dataset finishing alone.
     cost_rank = {
         'smac3': 0,
         'bohb': 1,
         'dehb': 2,
         'optuna_tpe': 3,
-        'adaptive_ashet': 4,
+        'simopt_hpo': 4,
         'random_search': 5,
     }
     deduped = list(dict.fromkeys(methods))
@@ -320,7 +320,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     defaults = PROFILE_DEFAULTS[preset_args.preset]
 
     parser = argparse.ArgumentParser(
-        description='Run HPO comparison experiments (ashet vs baselines).',
+        description='Run HPO comparison experiments (SimOpt-HPO vs baselines).',
     )
     parser.add_argument(
         '--preset',
@@ -463,32 +463,6 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default='png',
         help='Image format/extension used for plots when --plot-results is enabled.',
     )
-    parser.add_argument(
-        '--run-global-ablation',
-        dest='run_global_ablation',
-        action='store_true',
-        help='Run adaptive_ashet ablation over different initial global-search probabilities.',
-    )
-    parser.add_argument(
-        '--no-run-global-ablation',
-        dest='run_global_ablation',
-        action='store_false',
-        help='Skip adaptive_ashet global-search ablation.',
-    )
-    parser.set_defaults(run_global_ablation=True)
-    parser.add_argument(
-        '--ablation-global-p0',
-        nargs='+',
-        type=float,
-        default=[0.20, 0.35, 0.50, 0.65, 0.80],
-        help='Initial global-search probabilities for adaptive_ashet ablation.',
-    )
-    parser.add_argument(
-        '--ablation-model',
-        default='svc',
-        choices=['svc', 'mlp'],
-        help='Model family used for global-search ablation runs.',
-    )
     parser.add_argument('--log-level', default='INFO', choices=['DEBUG', 'INFO', 'WARNING', 'ERROR'], help='Logging verbosity (default: INFO)')
 
     # SVC / nested-CV arguments
@@ -522,11 +496,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def _ensure_optional_dependencies(methods: list[str]) -> None:
     missing = []
 
-    if any(m in methods for m in ('optuna_tpe', 'ashet_tpe', 'ashet_tpe_crn', 'ashet_race')):
+    if any(m in methods for m in ('optuna_tpe', 'simopt_hpo')):
         try:
             import optuna  # noqa: F401
         except ModuleNotFoundError:
-            missing.append('optuna (required by optuna_tpe, ashet_tpe, ashet_tpe_crn)')
+            missing.append('optuna (required by optuna_tpe, simopt_hpo)')
 
     if any(m in methods for m in ('smac3', 'bohb')):
         try:
@@ -666,11 +640,6 @@ def _write_manifest(output_dir: Path, args: argparse.Namespace, log_file: Path) 
             'history_metric': args.plot_history_metric,
             'format': args.plot_format,
         },
-        'global_search_ablation': {
-            'enabled': args.run_global_ablation,
-            'global_p0': args.ablation_global_p0,
-            'model': args.ablation_model,
-        },
         'svc': {
             'outer_splits': args.svc_outer_splits,
             'inner_splits': args.svc_inner_splits,
@@ -716,9 +685,6 @@ def main(
     plot_metric: str = 'auto',
     plot_history_metric: str = 'best_so_far',
     plot_format: str = 'png',
-    run_global_ablation: bool = True,
-    ablation_global_p0: list[float] | None = None,
-    ablation_model: str = 'svc',
     parallel_datasets: bool = True,
     parallel_cv: bool = True,
     dataset_workers_override: int | None = None,
@@ -902,131 +868,6 @@ def main(
             f"Plots written to {plots_dir.resolve()} | metric={resolved_plot_metric} | history_metric={plot_history_metric} | format={plot_format}"
         )
 
-    if run_global_ablation:
-        p0_values = sorted(set(ablation_global_p0 or [0.20, 0.35, 0.50, 0.65, 0.80]))
-        invalid = [value for value in p0_values if not (0.0 < value < 1.0)]
-        if invalid:
-            raise ValueError(f'All --ablation-global-p0 values must be in (0, 1). Invalid: {invalid}')
-
-        ablation_results_frames = []
-        ablation_history_frames = []
-
-        def _run_ablation_for_dataset(
-            global_p0: float,
-            dataset_index: int,
-            dataset_label: str,
-            X: np.ndarray,
-            y: np.ndarray,
-        ):
-            run_seed = (svc_seed if ablation_model == 'svc' else mlp_seed) + 1000 * dataset_index + int(global_p0 * 100)
-            if ablation_model == 'svc':
-                results_ab, history_ab = nested_cv_benchmark(
-                    X=X,
-                    y=y,
-                    estimator_builder=svc_builder,
-                    space=SVC_SPACE,
-                    methods=['adaptive_ashet'],
-                    outer_splits=svc_outer_splits,
-                    inner_splits=svc_inner_splits,
-                    n_iter=svc_n_iter,
-                    inner_repeats=svc_inner_repeats,
-                    seed=run_seed,
-                    metric=svc_metric,
-                    label=dataset_label,
-                    output_dir=output_dir,
-                    adaptive_p0_global=global_p0,
-                    cv_workers=cv_workers,
-                    smac_walltime_limit=smac_walltime_limit,
-                    smac_trial_walltime_limit=smac_trial_walltime_limit,
-                )
-            else:
-                results_ab, history_ab = repeated_holdout_benchmark(
-                    X=X,
-                    y=y,
-                    estimator_builder=mlp_builder,
-                    space=MLP_SPACE,
-                    methods=['adaptive_ashet'],
-                    n_repeats=mlp_n_repeats,
-                    test_size=mlp_test_size,
-                    inner_splits=mlp_inner_splits,
-                    n_iter=mlp_n_iter,
-                    inner_repeats=mlp_inner_repeats,
-                    seed=run_seed,
-                    metric=mlp_metric,
-                    label=dataset_label,
-                    output_dir=output_dir,
-                    adaptive_p0_global=global_p0,
-                    cv_workers=cv_workers,
-                    smac_walltime_limit=smac_walltime_limit,
-                    smac_trial_walltime_limit=smac_trial_walltime_limit,
-                )
-            results_ab = results_ab.copy()
-            history_ab = history_ab.copy()
-            results_ab['ablation_global_p0'] = global_p0
-            history_ab['ablation_global_p0'] = global_p0
-            results_ab['ablation_model'] = ablation_model
-            history_ab['ablation_model'] = ablation_model
-            return dataset_label, global_p0, results_ab, history_ab
-
-        for global_p0 in p0_values:
-            log.info(
-                f"Starting global-search ablation run: model={ablation_model} | p0_global={global_p0:.2f}"
-            )
-            if dataset_workers > 1:
-                with ThreadPoolExecutor(max_workers=dataset_workers) as executor:
-                    futures = [
-                        executor.submit(_run_ablation_for_dataset, global_p0, dataset_index, dataset_label, X, y)
-                        for dataset_index, (dataset_label, X, y) in enumerate(loaded_datasets, start=1)
-                    ]
-                    for future in as_completed(futures):
-                        dataset_label, p0_value, results_ab, history_ab = future.result()
-                        ablation_results_frames.append(results_ab)
-                        ablation_history_frames.append(history_ab)
-                        _write_dataset_checkpoint(
-                            output_dir,
-                            f'global_ablation_{ablation_model}',
-                            f'{dataset_label}__p0_{p0_value:.2f}',
-                            results_ab,
-                            history_ab,
-                        )
-                        _write_phase_checkpoint_snapshot(
-                            output_dir,
-                            f'global_ablation_{ablation_model}',
-                            ablation_results_frames,
-                            ablation_history_frames,
-                        )
-            else:
-                for dataset_index, (dataset_label, X, y) in enumerate(loaded_datasets, start=1):
-                    _, p0_value, results_ab, history_ab = _run_ablation_for_dataset(global_p0, dataset_index, dataset_label, X, y)
-                    ablation_results_frames.append(results_ab)
-                    ablation_history_frames.append(history_ab)
-                    _write_dataset_checkpoint(
-                        output_dir,
-                        f'global_ablation_{ablation_model}',
-                        f'{dataset_label}__p0_{p0_value:.2f}',
-                        results_ab,
-                        history_ab,
-                    )
-                    _write_phase_checkpoint_snapshot(
-                        output_dir,
-                        f'global_ablation_{ablation_model}',
-                        ablation_results_frames,
-                        ablation_history_frames,
-                    )
-
-        if ablation_results_frames:
-            ablation_results_all = pd.concat(ablation_results_frames, ignore_index=True)
-            ablation_history_all = pd.concat(ablation_history_frames, ignore_index=True)
-            ablation_results_path = output_dir / 'adaptive_global_p0_ablation_results.csv'
-            ablation_history_path = output_dir / 'adaptive_global_p0_ablation_history.csv'
-            _write_csv_batch_atomic([
-                (ablation_results_all, ablation_results_path),
-                (ablation_history_all, ablation_history_path),
-                (summarize_results(ablation_results_all), output_dir / 'adaptive_global_p0_ablation_summary.csv'),
-            ])
-            log.info(f"Global-search ablation results written to {ablation_results_path}")
-            log.info(f"Global-search ablation history written to {ablation_history_path}")
-
     log.info(f"All experiments done. Output directory: {output_dir.resolve()}")
 
 
@@ -1065,9 +906,6 @@ if __name__ == '__main__':
         plot_metric=args.plot_metric,
         plot_history_metric=args.plot_history_metric,
         plot_format=args.plot_format,
-        run_global_ablation=args.run_global_ablation,
-        ablation_global_p0=args.ablation_global_p0,
-        ablation_model=args.ablation_model,
         parallel_datasets=args.parallel_datasets,
         parallel_cv=args.parallel_cv,
         dataset_workers_override=args.dataset_workers,

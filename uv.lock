@@ -1850,11 +1850,12 @@ wheels = [
 
 [[package]]
 name = "simopt-hpo"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "." }
 dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "optuna" },
     { name = "pandas" },
     { name = "scikit-learn" },
 ]
@@ -1862,13 +1863,11 @@ dependencies = [
 [package.optional-dependencies]
 baselines = [
     { name = "configspace" },
-    { name = "optuna" },
     { name = "smac" },
 ]
 benchmarks = [
     { name = "configspace" },
     { name = "matplotlib" },
-    { name = "optuna" },
     { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "smac" },
@@ -1896,8 +1895,7 @@ requires-dist = [
     { name = "matplotlib", marker = "extra == 'benchmarks'", specifier = ">=3.8" },
     { name = "matplotlib", marker = "extra == 'plots'", specifier = ">=3.8" },
     { name = "numpy", specifier = ">=1.26" },
-    { name = "optuna", marker = "extra == 'baselines'", specifier = ">=3.6" },
-    { name = "optuna", marker = "extra == 'benchmarks'", specifier = ">=3.6" },
+    { name = "optuna", specifier = ">=3.6" },
     { name = "pandas", specifier = ">=2.2" },
     { name = "scikit-learn", specifier = ">=1.4" },
     { name = "scipy", marker = "extra == 'benchmarks'", specifier = ">=1.11" },

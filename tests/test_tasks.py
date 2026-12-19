@@ -5,7 +5,7 @@ import pytest
 from sklearn.datasets import make_classification, make_multilabel_classification, make_regression
 
 from simopt_hpo import TASK_METRIC, make_builder, score_predictions, search_space_for
-from simopt_hpo.optimizers import nested_cv_benchmark, run_ashet_v2
+from simopt_hpo.optimizers import nested_cv_benchmark, run_simopt_hpo
 
 
 def _data(task):
@@ -27,7 +27,7 @@ def test_every_model_task_pair_runs(model, task):
     if model == 'gbm':  # keep the test fast
         space.params['max_iter'] = type(space.params['max_iter'])(low=10, high=20)
     res, hist = nested_cv_benchmark(
-        X, y, make_builder(model, task), space, methods=['ashet_v2', 'random_search'],
+        X, y, make_builder(model, task), space, methods=['simopt_hpo', 'random_search'],
         outer_splits=2, inner_splits=2, n_iter=7, seed=0, metric=TASK_METRIC[task],
     )
     assert len(res) == 4
@@ -46,8 +46,8 @@ def test_multilabel_balanced_accuracy():
     assert score_predictions('multilabel_balanced_accuracy', y, y) == 1.0
 
 
-def test_ashet_v2_regression_direct():
+def test_simopt_hpo_regression_direct():
     X, y = _data('regression')
-    res = run_ashet_v2(make_builder('svm', 'regression'), search_space_for('svm', 'regression'),
-                       X, y, n_iter=10, seed=0, metric='r2')
+    res = run_simopt_hpo(make_builder('svm', 'regression'), search_space_for('svm', 'regression'),
+                         X, y, n_iter=10, seed=0, metric='r2')
     assert 0.0 <= res.best_score <= 1.0
