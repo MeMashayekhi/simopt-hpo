@@ -1891,7 +1891,7 @@ dev = [
 requires-dist = [
     { name = "configspace", marker = "extra == 'baselines'", specifier = ">=0.7" },
     { name = "configspace", marker = "extra == 'benchmarks'", specifier = ">=0.7" },
-    { name = "dehb", marker = "extra == 'dehb'" },
+    { name = "dehb", marker = "extra == 'dehb'", specifier = ">=0.1.1" },
     { name = "matplotlib", marker = "extra == 'benchmarks'", specifier = ">=3.8" },
     { name = "matplotlib", marker = "extra == 'plots'", specifier = ">=3.8" },
     { name = "numpy", specifier = ">=1.26" },

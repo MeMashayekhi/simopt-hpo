@@ -35,7 +35,7 @@ Issues = "https://github.com/MeMashayekhi/simopt-hpo/issues"
 
 [project.optional-dependencies]
 baselines = ["ConfigSpace>=0.7", "smac>=2.1"]
-dehb = ["dehb"]
+dehb = ["dehb>=0.1.1"]
 plots = ["matplotlib>=3.8", "scipy>=1.11"]
 benchmarks = ["ConfigSpace>=0.7", "smac>=2.1", "matplotlib>=3.8", "scipy>=1.11"]
 

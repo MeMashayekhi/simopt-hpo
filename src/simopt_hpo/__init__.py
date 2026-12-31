@@ -7,6 +7,8 @@ configuration and its reported score rest on pooled replications rather than on 
 single lucky evaluation. Also provides baselines and a nested-CV benchmark harness.
 """
 
+from importlib.metadata import version as _version
+
 from .config import (
     GBM_SPACE,
     MLP_SPACE,
@@ -33,7 +35,7 @@ from .optimizers import (
     svc_builder,
 )
 
-__version__ = "0.2.0"
+__version__ = _version("simopt-hpo")  # single source: pyproject.toml
 
 __all__ = [
     "CategoricalParam",

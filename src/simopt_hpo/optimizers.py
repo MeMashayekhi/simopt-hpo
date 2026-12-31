@@ -111,11 +111,13 @@ def sample_from_spec(spec: 'FloatParam | IntParam | CategoricalParam', rng: np.r
     if isinstance(spec, IntParam):
         return int(rng.integers(spec.low, spec.high + 1))
     if isinstance(spec, CategoricalParam):
-        # Kept exactly as in v0.1.0: the hasattr check consumes one draw and the value is
-        # the next one. Changing it would shift the random stream and break bit-for-bit
-        # reproduction of the published benchmark.
-        choices = spec.choices
-        return rng.choice(choices).item() if hasattr(rng.choice(choices), 'item') else rng.choice(choices)
+        # Draw an index, not a value: rng.choice would convert the choices to an array,
+        # which fails on tuples and turns mixed lists into strings. The discarded first
+        # draw keeps the random stream of v0.1.0, which the published benchmark needs for
+        # bit-for-bit reproduction.
+        rng.integers(len(spec.choices))
+        value = spec.choices[int(rng.integers(len(spec.choices)))]
+        return value.item() if isinstance(value, np.generic) else value
     raise ValueError(f'Unknown spec type: {type(spec)}')
 
 
@@ -608,13 +610,13 @@ def run_dehb(
     min_budget = 1
     max_budget = max(2, target_repeats)
 
-    def objective(config, budget=None):
+    def objective(config, fidelity=None):  # DEHB passes the budget as `fidelity`
         nonlocal best_score, best_config
         cfg = {k: _to_builtin(v) for k, v in config.items()}
-        if budget is None:
+        if fidelity is None:
             repeats = target_repeats
         else:
-            repeats = min(target_repeats, max(1, int(round(budget))))
+            repeats = min(target_repeats, max(1, int(round(fidelity))))
         mean_score, std_score, _ = crossval_score(
             estimator_builder,
             cfg,
@@ -635,7 +637,7 @@ def run_dehb(
             'score_mean': mean_score,
             'score_std': std_score,
             'best_so_far': best_score,
-            'budget': float(budget) if budget is not None else np.nan,
+            'budget': float(fidelity) if fidelity is not None else np.nan,
             'config': json.dumps(cfg),
         })
         # DEHB minimizes fitness.
