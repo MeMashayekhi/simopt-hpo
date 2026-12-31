@@ -162,7 +162,9 @@ def _compute_friedman_nemenyi(results: pd.DataFrame, metric: str, alpha: float) 
     return friedman_table, posthoc_table, critical_difference
 
 
-def plot_critical_difference_diagram(results: pd.DataFrame, metric: str, alpha: float, output_path: Path) -> None:
+def plot_critical_difference_diagram(
+    results: pd.DataFrame, metric: str, alpha: float, output_path: Path, unit: str = 'datasets',
+) -> None:
     pivot = _dataset_method_matrix(results, metric)
     methods = list(pivot.columns)
     k = len(methods)
@@ -217,7 +219,7 @@ def plot_critical_difference_diagram(results: pd.DataFrame, metric: str, alpha: 
 
     ax.set_xlim(0.8, k + 0.2)
     ax.set_ylim(0.2, y_top + 0.15)
-    ax.set_title(f'Critical Difference Diagram ({metric}, N={n} datasets)')
+    ax.set_title(f'Critical Difference Diagram ({metric}, N={n} {unit})')
     ax.set_xticks([])
     ax.set_yticks([])
     for spine in ax.spines.values():

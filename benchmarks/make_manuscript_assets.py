@@ -154,7 +154,8 @@ def fig_cd(results, fig_dir, alpha):
         # The column name becomes the diagram's title, so give it a readable one.
         r = r.rename(columns={'test_score': 'outer-test score'})
         if r['dataset'].nunique() > 1:
-            plot_critical_difference_diagram(r, 'outer-test score', alpha, fig_dir / f'cd_{model}.pdf')
+            unit = 'dataset–model problems' if model == 'pooled' else 'datasets'
+            plot_critical_difference_diagram(r, 'outer-test score', alpha, fig_dir / f'cd_{model}.pdf', unit=unit)
 
 
 def fig_anytime(results, history, fig_dir):
